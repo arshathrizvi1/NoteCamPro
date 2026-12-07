@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">NoteCam Pro</string>
+    <string name="permission_title">Camera Access Needed</string>
+    <string name="permission_subtitle">NoteCam Pro uses Android Camera2 directly for zero-lag preview, 3-frame HDR+, Night stacking, Pro manual controls, and high-bitrate video.</string>
+    <string name="grant_permission">Enable Camera &amp; Mic</string>
+    <string name="settings_title">NoteCam Pro Settings</string>
+    <string name="diagnostics_title">Camera2 Hardware Report</string>
+</resources>
