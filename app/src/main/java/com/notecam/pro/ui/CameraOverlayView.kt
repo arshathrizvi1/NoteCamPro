@@ -186,6 +186,17 @@ class CameraOverlayView @JvmOverloads constructor(
         invalidate()
     }
 
+    fun isFocusReticleVisible(): Boolean = focusAlpha > 30 && focusX >= 0f && focusY >= 0f
+
+    fun hideFocusReticleImmediately() {
+        removeCallbacks(hideFocusRunnable)
+        focusAnimator?.cancel()
+        focusLocked = false
+        focusAlpha = 0
+        showFocusEvBar = false
+        invalidate()
+    }
+
     fun clearFocusLock() {
         focusLocked = false
         fadeOutFocusReticle()

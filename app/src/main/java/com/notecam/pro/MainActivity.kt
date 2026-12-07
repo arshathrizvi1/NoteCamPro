@@ -137,6 +137,7 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
     // Touch gestures on viewfinder
     private lateinit var scaleDetector: ScaleGestureDetector
     private lateinit var gestureDetector: GestureDetector
+    private var wasMultiTouchInGesture: Boolean = false
     private var isDraggingEv: Boolean = false
     private var evDragStartY: Float = 0f
     private var evDragStartIndex: Int = 0
@@ -297,6 +298,9 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
             controller = Camera2Controller(
                 context = this,
                 previewSurfaceProvider = { activePreviewSurface ?: binding.glPreviewView.getActiveSurface() },
+                previewBufferConfigurer = { w, h, sensorOrient ->
+                    binding.glPreviewView.setCameraBufferSizeSync(w, h, sensorOrient)
+                },
                 listener = this
             )
         }
@@ -309,11 +313,13 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
     private fun openActiveLens(resetZoom: Boolean) {
         val lens = currentLens ?: return
         if (activePreviewSurface?.isValid != true) return
+        binding.glPreviewView.setTargetAspectRatio(settings.aspectRatio, settings.mode == CameraMode.VIDEO)
         controller?.openCamera(lens, settings, resetZoom = resetZoom)
     }
 
     private fun setupGlViewfinder() {
         binding.glPreviewView.setFilter(settings.photoFilter, settings.filterIntensity / 100f)
+        binding.glPreviewView.setTargetAspectRatio(settings.aspectRatio, settings.mode == CameraMode.VIDEO)
         binding.glPreviewView.surfaceListener = object : CameraGlPreviewView.PreviewSurfaceListener {
             override fun onPreviewSurfaceAvailable(surface: Surface) {
                 activePreviewSurface = surface
@@ -333,10 +339,19 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         scaleDetector = ScaleGestureDetector(
             this,
             object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                    wasMultiTouchInGesture = true
+                    isDraggingEv = false
+                    binding.overlayView.hideFocusReticleImmediately()
+                    return true
+                }
+
                 override fun onScale(detector: ScaleGestureDetector): Boolean {
                     val ctrl = controller ?: return false
                     val lens = currentLens ?: return false
-                    val newZoom = (ctrl.getCurrentZoom() * detector.scaleFactor)
+                    // Clamp incremental scale factor to avoid wild spikes on noisy touch frames
+                    val safeFactor = detector.scaleFactor.coerceIn(0.85f, 1.18f)
+                    val newZoom = (ctrl.getCurrentZoom() * safeFactor)
                         .coerceIn(lens.minZoom, lens.maxZoom)
                     ctrl.setZoomRatio(newZoom)
                     highlightActiveZoom(newZoom)
@@ -364,6 +379,7 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
                 }
 
                 override fun onLongPress(e: MotionEvent) {
+                    if (wasMultiTouchInGesture) return
                     val lens = currentLens ?: return
                     val ctrl = controller ?: return
                     binding.overlayView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
@@ -382,10 +398,24 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         )
 
         binding.overlayView.setOnTouchListener { _, event ->
+            if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN || event.pointerCount > 1) {
+                wasMultiTouchInGesture = true
+                isDraggingEv = false
+            }
+
             scaleDetector.onTouchEvent(event)
-            if (!scaleDetector.isInProgress) {
+
+            if (!wasMultiTouchInGesture && !scaleDetector.isInProgress) {
                 gestureDetector.onTouchEvent(event)
-                handleEvVerticalDrag(event)
+                // Just like iPhone Camera: vertical EV drag ONLY works while focus reticle is active!
+                if (binding.overlayView.isFocusReticleVisible()) {
+                    handleEvVerticalDrag(event)
+                }
+            }
+
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                wasMultiTouchInGesture = false
+                isDraggingEv = false
             }
             true
         }
@@ -401,20 +431,21 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
                 evDragStartIndex = settings.exposureCompensation
             }
             MotionEvent.ACTION_MOVE -> {
-                if (event.pointerCount == 1) {
+                if (event.pointerCount == 1 && !wasMultiTouchInGesture) {
                     val dy = evDragStartY - event.y
-                    if (kotlin.math.abs(dy) > 36f) {
+                    if (kotlin.math.abs(dy) > 40f) {
                         isDraggingEv = true
                     }
                     if (isDraggingEv) {
                         val rangeSpan = (lens.evRange.upper - lens.evRange.lower).coerceAtLeast(1)
-                        val deltaSteps = ((dy / 420f) * rangeSpan).roundToInt()
+                        val deltaSteps = ((dy / 520f) * rangeSpan).roundToInt()
                         val targetEv = (evDragStartIndex + deltaSteps).coerceIn(lens.evRange.lower, lens.evRange.upper)
                         if (targetEv != settings.exposureCompensation) {
                             settings = settings.copy(exposureCompensation = targetEv)
                             ctrl.setExposureCompensation(targetEv)
                             binding.overlayView.updateFocusEv(evToFraction(targetEv, lens))
                             updateProChipLabels()
+                            syncEvResetPill()
                         }
                     }
                 }
@@ -500,10 +531,21 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
                 }
                 settings = settings.copy(aspectRatio = nextRatio)
                 settingsStore.save(settings)
-                binding.overlayView.showSquareMask = (nextRatio == AspectRatioOption.RATIO_1_1)
+                binding.overlayView.showSquareMask = false
+                binding.glPreviewView.setTargetAspectRatio(nextRatio, videoMode = false)
                 controller?.updateSettings(settings, requiresSessionRebuild = true)
                 syncTopBarUi()
+                showFeedback("Aspect Ratio: ${nextRatio.label}")
             }
+        }
+
+        binding.btnEvResetPill.setOnClickListener {
+            settings = settings.copy(exposureCompensation = 0)
+            controller?.setExposureCompensation(0)
+            binding.overlayView.hideFocusReticleImmediately()
+            updateProChipLabels()
+            syncEvResetPill()
+            showFeedback("Exposure Reset (EV 0.0)")
         }
 
         binding.btnSettings.setOnClickListener {
@@ -615,10 +657,12 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         val prevWasRawEligible = settings.mode == CameraMode.PHOTO || settings.mode == CameraMode.PRO
         val nowIsRawEligible = mode == CameraMode.PHOTO || mode == CameraMode.PRO
 
-        settings = settings.copy(mode = mode)
+        settings = settings.copy(mode = mode, exposureCompensation = 0)
         settingsStore.save(settings)
 
         binding.rootLayout.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        binding.overlayView.hideFocusReticleImmediately()
+        binding.glPreviewView.setTargetAspectRatio(settings.aspectRatio, videoMode = nowIsVideo)
         // Show clean original sensor preview in Video mode (MediaRecorder records clean sensor feed)
         if (nowIsVideo) {
             binding.glPreviewView.setFilter(PhotoStyleFilter.ORIGINAL, 0f)
@@ -704,6 +748,9 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         }
         isFrontActive = nextLens.isFrontFacing
         currentLens = nextLens
+        settings = settings.copy(exposureCompensation = 0)
+        binding.overlayView.hideFocusReticleImmediately()
+        syncEvResetPill()
         binding.btnFlipCamera.animate().rotationBy(180f).setDuration(260L).start()
         rebuildZoomPills()
         openActiveLens(resetZoom = true)
@@ -867,6 +914,7 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
                         settings = settings.copy(exposureCompensation = ev)
                         val stops = ev * lens.evStep
                         binding.txtProActiveValue.text = String.format(Locale.US, "%+.1f", stops)
+                        syncEvResetPill()
                     }
                     ProControl.WB -> return
                 }
@@ -911,6 +959,7 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         }
         controller?.updateSettings(settings, requiresSessionRebuild = false)
         syncProControlsUi()
+        syncEvResetPill()
     }
 
     private fun syncProControlsUi() {
@@ -1239,12 +1288,23 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         syncModeStripUi()
         syncShutterUi(isRecording = controller?.isRecording == true, isPaused = controller?.isRecordingPaused == true)
         syncProControlsUi()
+        syncEvResetPill()
         binding.overlayView.gridType = settings.gridType
         binding.overlayView.showLevel = settings.enableLevelIndicator
         binding.overlayView.showHistogram = settings.enableHistogram
-        binding.overlayView.showSquareMask =
-            settings.mode != CameraMode.VIDEO && settings.aspectRatio == AspectRatioOption.RATIO_1_1
+        binding.overlayView.showSquareMask = false
+        binding.glPreviewView.setTargetAspectRatio(settings.aspectRatio, settings.mode == CameraMode.VIDEO)
         updateStatusPillText()
+    }
+
+    private fun syncEvResetPill() {
+        if (settings.exposureCompensation == 0) {
+            binding.btnEvResetPill.visibility = View.GONE
+        } else {
+            val stops = settings.exposureCompensation * (currentLens?.evStep ?: (1f / 3f))
+            binding.btnEvResetPill.text = String.format(Locale.US, "EV %+.1f ✕", stops)
+            binding.btnEvResetPill.visibility = View.VISIBLE
+        }
     }
 
     private fun syncTopBarUi() {
@@ -1376,13 +1436,9 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
     }
 
     override fun onPreviewSizeChosen(previewSize: Dims, captureSize: Dims) {
-        binding.glPreviewView.setCameraBufferSize(previewSize.width, previewSize.height)
         val sensorOrient = currentLens?.sensorOrientation ?: 90
-        if (sensorOrient == 90 || sensorOrient == 270) {
-            binding.glPreviewView.setAspectRatio(previewSize.height, previewSize.width)
-        } else {
-            binding.glPreviewView.setAspectRatio(previewSize.width, previewSize.height)
-        }
+        binding.glPreviewView.setCameraBufferSizeSync(previewSize.width, previewSize.height, sensorOrient)
+        binding.glPreviewView.setTargetAspectRatio(settings.aspectRatio, settings.mode == CameraMode.VIDEO)
     }
 
     override fun onCameraReady(

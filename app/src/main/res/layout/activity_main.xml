@@ -6,18 +6,50 @@
     android:layout_height="match_parent"
     android:background="@color/oled_black">
 
+    <!-- Full-width iPhone-style Viewfinder Stage (supports full 4:3, true 1:1 square, and immersive 16:9) -->
+    <androidx.constraintlayout.widget.ConstraintLayout
+        android:id="@+id/viewfinderStage"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toBottomOf="@id/topBar">
+
+        <com.notecam.pro.ui.CameraGlPreviewView
+            android:id="@+id/glPreviewView"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            app:layout_constrainedHeight="true"
+            app:layout_constrainedWidth="true"
+            app:layout_constraintBottom_toBottomOf="parent"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintTop_toTopOf="parent"
+            app:layout_constraintVertical_bias="0.16" />
+
+        <com.notecam.pro.ui.CameraOverlayView
+            android:id="@+id/overlayView"
+            android:layout_width="0dp"
+            android:layout_height="0dp"
+            app:layout_constraintBottom_toBottomOf="@id/glPreviewView"
+            app:layout_constraintEnd_toEndOf="@id/glPreviewView"
+            app:layout_constraintStart_toStartOf="@id/glPreviewView"
+            app:layout_constraintTop_toTopOf="@id/glPreviewView" />
+    </androidx.constraintlayout.widget.ConstraintLayout>
+
     <!-- Top Floating Utility Bar -->
     <LinearLayout
         android:id="@+id/topBar"
         android:layout_width="0dp"
         android:layout_height="52dp"
         android:layout_marginHorizontal="10dp"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="6dp"
         android:background="@drawable/bg_pill_glass"
+        android:elevation="10dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingHorizontal="8dp"
-        android:elevation="8dp"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent">
@@ -147,158 +179,161 @@
             android:src="@drawable/ic_settings" />
     </LinearLayout>
 
-    <!-- Viewfinder Stage -->
-    <FrameLayout
-        android:id="@+id/viewfinderStage"
-        android:layout_width="0dp"
-        android:layout_height="0dp"
-        android:layout_marginTop="6dp"
-        android:layout_marginBottom="4dp"
-        app:layout_constraintBottom_toTopOf="@id/bottomPanel"
+    <!-- Top-center Live Status + Optional EV Reset Pill -->
+    <LinearLayout
+        android:id="@+id/statusRow"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:elevation="9dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toBottomOf="@id/topBar">
 
-        <androidx.constraintlayout.widget.ConstraintLayout
-            android:layout_width="match_parent"
-            android:layout_height="match_parent">
-
-            <com.notecam.pro.ui.CameraGlPreviewView
-                android:id="@+id/glPreviewView"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                app:layout_constrainedHeight="true"
-                app:layout_constrainedWidth="true"
-                app:layout_constraintBottom_toBottomOf="parent"
-                app:layout_constraintEnd_toEndOf="parent"
-                app:layout_constraintStart_toStartOf="parent"
-                app:layout_constraintTop_toTopOf="parent" />
-
-            <com.notecam.pro.ui.CameraOverlayView
-                android:id="@+id/overlayView"
-                android:layout_width="0dp"
-                android:layout_height="0dp"
-                app:layout_constraintBottom_toBottomOf="@id/glPreviewView"
-                app:layout_constraintEnd_toEndOf="@id/glPreviewView"
-                app:layout_constraintStart_toStartOf="@id/glPreviewView"
-                app:layout_constraintTop_toTopOf="@id/glPreviewView" />
-        </androidx.constraintlayout.widget.ConstraintLayout>
-
-        <!-- Top-center Live Mode / AI Scene / Recording Pill -->
         <TextView
             android:id="@+id/statusPill"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_gravity="top|center_horizontal"
-            android:layout_marginTop="10dp"
             android:background="@drawable/bg_pill_glass"
             android:paddingHorizontal="12dp"
             android:paddingVertical="5dp"
-            android:text="AI · iPhone Vivid · 3-FRAME"
+            android:text="AI · iPhone Vivid · 3F"
             android:textColor="@color/text_primary"
             android:textSize="11sp"
             android:textStyle="bold" />
 
-        <!-- Live Pro Sensor Telemetry -->
         <TextView
-            android:id="@+id/telemetryText"
+            android:id="@+id/btnEvResetPill"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_gravity="top|start"
-            android:layout_marginStart="12dp"
-            android:layout_marginTop="10dp"
-            android:background="@drawable/bg_pill_glass"
-            android:fontFamily="monospace"
-            android:paddingHorizontal="8dp"
-            android:paddingVertical="4dp"
-            android:textColor="@color/text_secondary"
-            android:textSize="10sp"
-            android:visibility="gone" />
-
-        <!-- Center Countdown Text -->
-        <TextView
-            android:id="@+id/countdownText"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_gravity="center"
-            android:shadowColor="#CC000000"
-            android:shadowRadius="16"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/bg_pill_amber"
+            android:paddingHorizontal="9dp"
+            android:paddingVertical="5dp"
+            android:text="EV +0.0 ✕"
             android:textColor="@color/amber_accent"
-            android:textSize="84sp"
+            android:textSize="11sp"
             android:textStyle="bold"
             android:visibility="gone" />
+    </LinearLayout>
 
-        <!-- Processing Status Banner -->
-        <LinearLayout
-            android:id="@+id/processingBanner"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_gravity="bottom|center_horizontal"
-            android:layout_marginBottom="56dp"
-            android:background="@drawable/bg_pill_amber"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingHorizontal="14dp"
-            android:paddingVertical="6dp"
-            android:visibility="gone">
+    <!-- Live Pro Sensor Telemetry -->
+    <TextView
+        android:id="@+id/telemetryText"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="12dp"
+        android:layout_marginTop="10dp"
+        android:background="@drawable/bg_pill_glass"
+        android:elevation="9dp"
+        android:fontFamily="monospace"
+        android:paddingHorizontal="8dp"
+        android:paddingVertical="4dp"
+        android:textColor="@color/text_secondary"
+        android:textSize="10sp"
+        android:visibility="gone"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toBottomOf="@id/statusRow" />
 
-            <ProgressBar
-                android:layout_width="14dp"
-                android:layout_height="14dp"
-                android:indeterminateTint="@color/amber_accent" />
+    <!-- Center Countdown Text -->
+    <TextView
+        android:id="@+id/countdownText"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:elevation="12dp"
+        android:shadowColor="#CC000000"
+        android:shadowRadius="16"
+        android:textColor="@color/amber_accent"
+        android:textSize="84sp"
+        android:textStyle="bold"
+        android:visibility="gone"
+        app:layout_constraintBottom_toTopOf="@id/bottomPanel"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toBottomOf="@id/topBar" />
 
-            <TextView
-                android:id="@+id/processingText"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
-                android:text="AI Enhancing..."
-                android:textColor="@color/amber_accent"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-        </LinearLayout>
+    <!-- Processing Status Banner -->
+    <LinearLayout
+        android:id="@+id/processingBanner"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="10dp"
+        android:background="@drawable/bg_pill_amber"
+        android:elevation="10dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="14dp"
+        android:paddingVertical="6dp"
+        android:visibility="gone"
+        app:layout_constraintBottom_toTopOf="@id/zoomBarContainer"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent">
 
-        <!-- Feedback Toast Pill -->
+        <ProgressBar
+            android:layout_width="14dp"
+            android:layout_height="14dp"
+            android:indeterminateTint="@color/amber_accent" />
+
         <TextView
-            android:id="@+id/feedbackBanner"
+            android:id="@+id/processingText"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_gravity="bottom|center_horizontal"
-            android:layout_marginBottom="56dp"
-            android:background="@drawable/bg_pill_glass"
-            android:paddingHorizontal="14dp"
-            android:paddingVertical="6dp"
-            android:textColor="@color/text_primary"
+            android:layout_marginStart="8dp"
+            android:text="AI Enhancing..."
+            android:textColor="@color/amber_accent"
             android:textSize="12sp"
-            android:visibility="gone" />
+            android:textStyle="bold" />
+    </LinearLayout>
 
-        <!-- Zoom / Lens Pills Floating Above Bottom Controls -->
-        <LinearLayout
-            android:id="@+id/zoomBarContainer"
-            android:layout_width="wrap_content"
-            android:layout_height="34dp"
-            android:layout_gravity="bottom|center_horizontal"
-            android:layout_marginBottom="8dp"
-            android:background="@drawable/bg_pill_glass"
-            android:gravity="center"
-            android:orientation="horizontal"
-            android:paddingHorizontal="6dp" />
-    </FrameLayout>
+    <!-- Feedback Toast Pill -->
+    <TextView
+        android:id="@+id/feedbackBanner"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="10dp"
+        android:background="@drawable/bg_pill_glass"
+        android:elevation="10dp"
+        android:paddingHorizontal="14dp"
+        android:paddingVertical="6dp"
+        android:textColor="@color/text_primary"
+        android:textSize="12sp"
+        android:visibility="gone"
+        app:layout_constraintBottom_toTopOf="@id/zoomBarContainer"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent" />
 
-    <!-- Bottom Controls Panel -->
+    <!-- Zoom / Lens Pills Floating Cleanly Above Bottom Controls -->
+    <LinearLayout
+        android:id="@+id/zoomBarContainer"
+        android:layout_width="wrap_content"
+        android:layout_height="34dp"
+        android:layout_marginBottom="8dp"
+        android:background="@drawable/bg_pill_glass"
+        android:elevation="10dp"
+        android:gravity="center"
+        android:orientation="horizontal"
+        android:paddingHorizontal="6dp"
+        app:layout_constraintBottom_toTopOf="@id/bottomPanel"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent" />
+
+    <!-- Bottom Controls Panel (Translucent Dark OLED Glass for Immersive 16:9) -->
     <LinearLayout
         android:id="@+id/bottomPanel"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:background="@color/oled_black"
+        android:background="#CC000000"
+        android:elevation="10dp"
         android:orientation="vertical"
-        android:paddingTop="4dp"
+        android:paddingTop="6dp"
         android:paddingBottom="14dp"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent">
 
-        <!-- Live iPhone Photographic Styles Filter Bar (Toggleable, Open by Default!) -->
+        <!-- Live iPhone Photographic Styles Filter Bar -->
         <LinearLayout
             android:id="@+id/filterDrawer"
             android:layout_width="match_parent"
@@ -308,7 +343,7 @@
             android:background="@drawable/bg_pill_glass"
             android:orientation="vertical"
             android:paddingHorizontal="8dp"
-            android:paddingVertical="7dp">
+            android:paddingVertical="6dp">
 
             <HorizontalScrollView
                 android:layout_width="match_parent"
@@ -318,7 +353,7 @@
                 <LinearLayout
                     android:id="@+id/filterPillRow"
                     android:layout_width="wrap_content"
-                    android:layout_height="34dp"
+                    android:layout_height="32dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal" />
             </HorizontalScrollView>

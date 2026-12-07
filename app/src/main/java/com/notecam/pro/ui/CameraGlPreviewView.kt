@@ -10,18 +10,20 @@ import android.os.Handler
 import android.os.Looper
 import android.util.AttributeSet
 import android.view.Surface
+import com.notecam.pro.camera.AspectRatioOption
+import com.notecam.pro.camera.PreviewTransformCalculator
 import com.notecam.pro.processing.PhotoStyleFilter
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
-import kotlin.math.roundToInt
 
 /**
- * Hardware-accelerated OpenGL ES 2.0 camera viewfinder rendering real-time iPhone Vivid,
- * Vivid Warm/Cool, Rich Contrast, Dramatic, Leica, Cinema, and Noir filters at 60fps
- * directly on the GPU with zero CPU copies.
+ * Hardware-accelerated OpenGL ES 2.0 camera viewfinder featuring:
+ * - Zero-stretch mathematical center-crop UV projection (PreviewTransformCalculator)
+ * - Synchronous SurfaceTexture buffer sizing before Camera2 session creation
+ * - Live 60fps iPhone Vivid & Photographic Styles fragment shader
  */
 class CameraGlPreviewView @JvmOverloads constructor(
     context: Context,
@@ -33,8 +35,8 @@ class CameraGlPreviewView @JvmOverloads constructor(
         fun onPreviewSurfaceDestroyed()
     }
 
-    private var ratioWidth = 0
-    private var ratioHeight = 0
+    private var targetAspectRatio: AspectRatioOption = AspectRatioOption.RATIO_4_3
+    private var isVideoMode: Boolean = false
     private val renderer: CameraGlRenderer
 
     var surfaceListener: PreviewSurfaceListener? = null
@@ -54,16 +56,23 @@ class CameraGlPreviewView @JvmOverloads constructor(
         renderMode = RENDERMODE_WHEN_DIRTY
     }
 
-    fun setAspectRatio(width: Int, height: Int) {
-        if (width <= 0 || height <= 0) return
-        if (ratioWidth == width && ratioHeight == height) return
-        ratioWidth = width
-        ratioHeight = height
+    /**
+     * Sizes the viewfinder cleanly to match iPhone Camera framing for 4:3, 1:1, and 16:9 / Video.
+     */
+    fun setTargetAspectRatio(aspectRatio: AspectRatioOption, videoMode: Boolean) {
+        if (targetAspectRatio == aspectRatio && isVideoMode == videoMode) return
+        targetAspectRatio = aspectRatio
+        isVideoMode = videoMode
         requestLayout()
     }
 
-    fun setCameraBufferSize(width: Int, height: Int) {
-        renderer.setDefaultBufferSize(width, height)
+    /**
+     * Thread-safe synchronous buffer configuration called right BEFORE Camera2 creates its
+     * capture session so the SurfaceTexture never streams a stale aspect ratio.
+     */
+    fun setCameraBufferSizeSync(width: Int, height: Int, sensorOrientation: Int) {
+        renderer.setCameraBufferInfo(width, height, sensorOrientation)
+        requestRender()
     }
 
     fun setFilter(filter: PhotoStyleFilter, intensity: Float) {
@@ -82,21 +91,13 @@ class CameraGlPreviewView @JvmOverloads constructor(
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val availWidth = MeasureSpec.getSize(widthMeasureSpec)
         val availHeight = MeasureSpec.getSize(heightMeasureSpec)
-        if (ratioWidth == 0 || ratioHeight == 0 || availWidth == 0 || availHeight == 0) {
-            setMeasuredDimension(availWidth, availHeight)
-            return
-        }
-
-        val targetWidth: Int
-        val targetHeight: Int
-        if (availWidth.toLong() * ratioHeight <= availHeight.toLong() * ratioWidth) {
-            targetWidth = availWidth
-            targetHeight = (availWidth.toFloat() * ratioHeight / ratioWidth).roundToInt()
-        } else {
-            targetHeight = availHeight
-            targetWidth = (availHeight.toFloat() * ratioWidth / ratioHeight).roundToInt()
-        }
-        setMeasuredDimension(targetWidth, targetHeight)
+        val sized = PreviewTransformCalculator.computeViewfinderSize(
+            availWidth = availWidth,
+            availHeight = availHeight,
+            aspectRatio = targetAspectRatio,
+            isVideoMode = isVideoMode
+        )
+        setMeasuredDimension(sized.width, sized.height)
     }
 }
 
@@ -112,10 +113,19 @@ private class CameraGlRenderer(
     private var activeIntensity: Float = 0.85f
 
     @Volatile
-    private var pendingBufW: Int = 1440
+    private var bufferWidth: Int = 1440
 
     @Volatile
-    private var pendingBufH: Int = 1080
+    private var bufferHeight: Int = 1080
+
+    @Volatile
+    private var sensorOrientation: Int = 90
+
+    @Volatile
+    private var viewportWidth: Int = 1080
+
+    @Volatile
+    private var viewportHeight: Int = 1440
 
     private var programId: Int = 0
     private var oesTextureId: Int = 0
@@ -129,6 +139,7 @@ private class CameraGlRenderer(
     private var aPositionLoc = -1
     private var aTexCoordLoc = -1
     private var uStMatrixLoc = -1
+    private var uUvScaleLoc = -1
     private var uTextureLoc = -1
     private var uContrastLoc = -1
     private var uSaturationLoc = -1
@@ -172,9 +183,10 @@ private class CameraGlRenderer(
         activeIntensity = intensity.coerceIn(0f, 1f)
     }
 
-    fun setDefaultBufferSize(width: Int, height: Int) {
-        pendingBufW = width
-        pendingBufH = height
+    fun setCameraBufferInfo(width: Int, height: Int, orientation: Int) {
+        bufferWidth = width
+        bufferHeight = height
+        sensorOrientation = orientation
         try {
             surfaceTexture?.setDefaultBufferSize(width, height)
         } catch (_: Exception) {
@@ -187,18 +199,9 @@ private class CameraGlRenderer(
     }
 
     fun releaseSurface() {
-        try {
-            surfaceTexture?.setOnFrameAvailableListener(null)
-        } catch (_: Exception) {
-        }
-        try {
-            surface?.release()
-        } catch (_: Exception) {
-        }
-        try {
-            surfaceTexture?.release()
-        } catch (_: Exception) {
-        }
+        try { surfaceTexture?.setOnFrameAvailableListener(null) } catch (_: Exception) {}
+        try { surface?.release() } catch (_: Exception) {}
+        try { surfaceTexture?.release() } catch (_: Exception) {}
         surface = null
         surfaceTexture = null
         frameAvailable = false
@@ -212,6 +215,7 @@ private class CameraGlRenderer(
         aPositionLoc = GLES20.glGetAttribLocation(programId, "aPosition")
         aTexCoordLoc = GLES20.glGetAttribLocation(programId, "aTexCoord")
         uStMatrixLoc = GLES20.glGetUniformLocation(programId, "uStMatrix")
+        uUvScaleLoc = GLES20.glGetUniformLocation(programId, "uUvScale")
         uTextureLoc = GLES20.glGetUniformLocation(programId, "uTexture")
         uContrastLoc = GLES20.glGetUniformLocation(programId, "uContrast")
         uSaturationLoc = GLES20.glGetUniformLocation(programId, "uSaturation")
@@ -237,7 +241,7 @@ private class CameraGlRenderer(
 
         releaseSurface()
         val st = SurfaceTexture(oesTextureId).apply {
-            setDefaultBufferSize(pendingBufW, pendingBufH)
+            setDefaultBufferSize(bufferWidth, bufferHeight)
             setOnFrameAvailableListener {
                 synchronized(this@CameraGlRenderer) {
                     frameAvailable = true
@@ -252,7 +256,9 @@ private class CameraGlRenderer(
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
-        GLES20.glViewport(0, 0, width, height)
+        viewportWidth = width.coerceAtLeast(1)
+        viewportHeight = height.coerceAtLeast(1)
+        GLES20.glViewport(0, 0, viewportWidth, viewportHeight)
     }
 
     override fun onDrawFrame(gl: GL10?) {
@@ -272,11 +278,21 @@ private class CameraGlRenderer(
             }
         }
 
+        // Compute exact center-crop UV scaling so preview NEVER stretches under any aspect ratio!
+        val (uvScaleX, uvScaleY) = PreviewTransformCalculator.computeCenterCropUvScale(
+            bufferWidth = bufferWidth,
+            bufferHeight = bufferHeight,
+            sensorOrientation = sensorOrientation,
+            viewWidth = viewportWidth,
+            viewHeight = viewportHeight
+        )
+
         GLES20.glUseProgram(programId)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
         GLES20.glUniform1i(uTextureLoc, 0)
         GLES20.glUniformMatrix4fv(uStMatrixLoc, 1, false, stMatrix, 0)
+        GLES20.glUniform2f(uUvScaleLoc, uvScaleX, uvScaleY)
 
         val f = activeFilter
         GLES20.glUniform1f(uContrastLoc, f.contrast)
@@ -345,11 +361,13 @@ private class CameraGlRenderer(
             attribute vec4 aPosition;
             attribute vec4 aTexCoord;
             uniform mat4 uStMatrix;
+            uniform vec2 uUvScale;
             varying vec2 vTexCoord;
             varying vec2 vScreenUv;
             void main() {
                 gl_Position = aPosition;
-                vTexCoord = (uStMatrix * aTexCoord).xy;
+                vec2 croppedUv = (aTexCoord.xy - 0.5) * uUvScale + 0.5;
+                vTexCoord = (uStMatrix * vec4(croppedUv, 0.0, 1.0)).xy;
                 vScreenUv = aTexCoord.xy;
             }
         """

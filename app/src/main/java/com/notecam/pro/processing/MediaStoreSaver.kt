@@ -2,17 +2,12 @@ package com.notecam.pro.processing
 
 import android.content.ContentValues
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Matrix
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import androidx.exifinterface.media.ExifInterface
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.time.LocalDateTime
@@ -36,7 +31,8 @@ data class PendingVideoTarget(
 
 /**
  * Modern Scoped-Storage MediaStore saver for Android 10–16 (with API 26–28 fallback).
- * Writes crisp high-quality JPEGs and RAW DNGs into DCIM/NoteCamPro, and MP4s into Movies/NoteCamPro.
+ * Receives already-upright JPEGs from AiPhotoEngine and stamps EXIF ORIENTATION_NORMAL (1)
+ * so Xiaomi Gallery, Google Photos, and social apps NEVER double-rotate photos.
  */
 object MediaStoreSaver {
 
@@ -45,21 +41,12 @@ object MediaStoreSaver {
 
     private fun nowStamp(): String = LocalDateTime.now().format(timestampFormat)
 
-    fun saveJpeg(
+    fun saveUprightJpeg(
         context: Context,
-        rawJpegBytes: ByteArray,
+        uprightJpegBytes: ByteArray,
         suffix: String,
-        jpegQuality: Int,
-        mirrorHorizontally: Boolean,
-        cropSquare: Boolean,
         exifInfo: PhotoExifInfo
     ): Uri? {
-        val processedBytes = if (mirrorHorizontally || cropSquare) {
-            transformJpeg(rawJpegBytes, mirrorHorizontally, cropSquare, jpegQuality, exifInfo.orientationDegrees)
-        } else {
-            rawJpegBytes
-        }
-
         val name = "NoteCam_${nowStamp()}$suffix.jpg"
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
@@ -72,9 +59,9 @@ object MediaStoreSaver {
             val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
             try {
                 resolver.openOutputStream(uri)?.use { os ->
-                    os.write(processedBytes)
+                    os.write(uprightJpegBytes)
                 }
-                writeExifMetadata(context, uri, exifInfo, transformedAlready = (mirrorHorizontally || cropSquare))
+                writeExifMetadata(context, uri, exifInfo)
                 val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
                 resolver.update(uri, done, null, null)
                 uri
@@ -87,8 +74,8 @@ object MediaStoreSaver {
             val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM), "NoteCamPro")
             if (!dir.exists()) dir.mkdirs()
             val file = File(dir, name)
-            FileOutputStream(file).use { it.write(processedBytes) }
-            writeExifToFile(file, exifInfo, transformedAlready = (mirrorHorizontally || cropSquare))
+            FileOutputStream(file).use { it.write(uprightJpegBytes) }
+            writeExifToFile(file, exifInfo)
             Uri.fromFile(file)
         }
     }
@@ -176,105 +163,32 @@ object MediaStoreSaver {
         }
     }
 
-    private fun transformJpeg(
-        jpegBytes: ByteArray,
-        mirrorHorizontally: Boolean,
-        cropSquare: Boolean,
-        jpegQuality: Int,
-        fallbackOrientationDegrees: Int
-    ): ByteArray {
-        val sourceExif = try {
-            ExifInterface(ByteArrayInputStream(jpegBytes))
-        } catch (_: Exception) {
-            null
-        }
-        val orientation = sourceExif?.getAttributeInt(
-            ExifInterface.TAG_ORIENTATION,
-            ExifInterface.ORIENTATION_UNDEFINED
-        ) ?: ExifInterface.ORIENTATION_UNDEFINED
-
-        val original = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size) ?: return jpegBytes
-        val matrix = Matrix()
-        when (orientation) {
-            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
-            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
-            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
-            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
-            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
-            ExifInterface.ORIENTATION_UNDEFINED -> {
-                val deg = ((fallbackOrientationDegrees % 360) + 360) % 360
-                if (deg != 0) matrix.postRotate(deg.toFloat())
-            }
-        }
-        if (mirrorHorizontally) {
-            matrix.postScale(-1f, 1f)
-        }
-
-        val oriented = Bitmap.createBitmap(original, 0, 0, original.width, original.height, matrix, true)
-        if (oriented !== original) original.recycle()
-
-        val finalBmp = if (cropSquare && oriented.width != oriented.height) {
-            val side = minOf(oriented.width, oriented.height)
-            val left = (oriented.width - side) / 2
-            val top = (oriented.height - side) / 2
-            val cropped = Bitmap.createBitmap(oriented, left, top, side, side)
-            if (cropped !== oriented) oriented.recycle()
-            cropped
-        } else {
-            oriented
-        }
-
-        return try {
-            val baos = ByteArrayOutputStream(jpegBytes.size)
-            finalBmp.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(85, 100), baos)
-            baos.toByteArray()
-        } finally {
-            finalBmp.recycle()
-        }
-    }
-
-    private fun writeExifMetadata(
-        context: Context,
-        uri: Uri,
-        info: PhotoExifInfo,
-        transformedAlready: Boolean
-    ) {
+    private fun writeExifMetadata(context: Context, uri: Uri, info: PhotoExifInfo) {
         try {
             context.contentResolver.openFileDescriptor(uri, "rw")?.use { pfd ->
                 val exif = ExifInterface(pfd.fileDescriptor)
-                applyExifTags(exif, info, transformedAlready)
+                applyExifTags(exif, info)
                 exif.saveAttributes()
             }
         } catch (_: Exception) {
         }
     }
 
-    private fun writeExifToFile(file: File, info: PhotoExifInfo, transformedAlready: Boolean) {
+    private fun writeExifToFile(file: File, info: PhotoExifInfo) {
         try {
             val exif = ExifInterface(file.absolutePath)
-            applyExifTags(exif, info, transformedAlready)
+            applyExifTags(exif, info)
             exif.saveAttributes()
         } catch (_: Exception) {
         }
     }
 
-    private fun applyExifTags(exif: ExifInterface, info: PhotoExifInfo, transformedAlready: Boolean) {
+    private fun applyExifTags(exif: ExifInterface, info: PhotoExifInfo) {
         exif.setAttribute(ExifInterface.TAG_MAKE, Build.MANUFACTURER)
         exif.setAttribute(ExifInterface.TAG_MODEL, Build.MODEL)
         exif.setAttribute(ExifInterface.TAG_SOFTWARE, "NoteCam Pro (${info.modeTag})")
-        if (transformedAlready) {
-            exif.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
-        } else if (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_UNDEFINED)
-            == ExifInterface.ORIENTATION_UNDEFINED
-        ) {
-            val orientTag = when ((info.orientationDegrees % 360 + 360) % 360) {
-                90 -> ExifInterface.ORIENTATION_ROTATE_90
-                180 -> ExifInterface.ORIENTATION_ROTATE_180
-                270 -> ExifInterface.ORIENTATION_ROTATE_270
-                else -> ExifInterface.ORIENTATION_NORMAL
-            }
-            exif.setAttribute(ExifInterface.TAG_ORIENTATION, orientTag.toString())
-        }
+        // Pixels are physically baked upright — always stamp ORIENTATION_NORMAL (1)
+        exif.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
         info.iso?.let { exif.setAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, it.toString()) }
         info.exposureTimeNs?.let { ns ->
             exif.setAttribute(ExifInterface.TAG_EXPOSURE_TIME, (ns / 1_000_000_000.0).toString())

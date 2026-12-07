@@ -49,6 +49,7 @@ data class CameraLensInfo(
     val exposureTimeRangeNs: Range<Long>?,
     val evRange: Range<Int>,
     val evStep: Float,
+    val supportsZoomRatio: Boolean,
     val minZoom: Float,
     val maxZoom: Float,
     val hasFlash: Boolean,
@@ -188,12 +189,26 @@ object CameraCapabilityInspector {
 
                 val isoRange = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
                 val expRange = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
-                val evRange = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE) ?: Range(-6, 6)
+                val rawEvRange = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE) ?: Range(-6, 6)
                 val evStep = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: (1f / 3f)
+                // Clamp EV range to +/- 2.0 EV (iPhone Camera standard) so exposure never blows out pure white
+                val maxSteps2Ev = (2.0f / evStep.coerceAtLeast(0.05f)).roundToInt().coerceAtLeast(2)
+                val evRange = Range(
+                    rawEvRange.lower.coerceAtLeast(-maxSteps2Ev),
+                    rawEvRange.upper.coerceAtMost(maxSteps2Ev)
+                )
 
-                val (minZoom, maxZoom) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    val zoomRange = chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
-                    Pair(zoomRange?.lower ?: 1.0f, (zoomRange?.upper ?: 4.0f).coerceAtMost(10.0f))
+                val zoomRatioRange = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+                } else {
+                    null
+                }
+                val supportsZoomRatio = zoomRatioRange != null
+                val (minZoom, maxZoom) = if (zoomRatioRange != null) {
+                    Pair(
+                        zoomRatioRange.lower.coerceAtLeast(0.5f),
+                        zoomRatioRange.upper.coerceAtLeast(1.0f).coerceAtMost(10.0f)
+                    )
                 } else {
                     val maxDigital = chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 4.0f
                     Pair(1.0f, maxDigital.coerceAtLeast(1.0f).coerceAtMost(10.0f))
@@ -232,6 +247,7 @@ object CameraCapabilityInspector {
                     exposureTimeRangeNs = expRange,
                     evRange = evRange,
                     evStep = evStep,
+                    supportsZoomRatio = supportsZoomRatio,
                     minZoom = minZoom,
                     maxZoom = maxZoom,
                     hasFlash = hasFlash,

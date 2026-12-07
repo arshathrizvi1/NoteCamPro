@@ -2,6 +2,8 @@ package com.notecam.pro.processing
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import com.notecam.pro.camera.AspectRatioOption
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -39,12 +41,13 @@ data class AiSceneAnalysis(
  * On-Device Computational AI Photo Enhancement Engine.
  *
  * Designed to outperform stock single-frame Camera2 JPEGs on Redmi Note 14 (MediaTek):
- * 1. Scene Classification (Portrait / Sky Landscape / Backlit Smart HDR / Low Light / Vivid)
- * 2. Gentle Gray-World / Highlight-Safe Auto White Balance cast neutralization
- * 3. Fast Multi-Scale Retinex Local Tone Mapping (lifts murky shadows & rescues bright skies)
- * 4. Soft Semantic Region Masks (Sky depth boost, lush foliage, Skin-tone protection!)
- * 5. Exact iPhone Vivid / Leica / Cinema Photographic Style color grading
- * 6. Parallel Multi-Scale Noise-Gated & Skin-Protected Super-Detail Sharpening
+ * 1. Single-pass upright orientation baking + front mirror + exact aspect-ratio framing
+ * 2. Scene Classification (Portrait / Sky Landscape / Backlit Smart HDR / Low Light / Vivid)
+ * 3. Gentle Gray-World / Highlight-Safe Auto White Balance cast neutralization
+ * 4. Fast Multi-Scale Retinex Local Tone Mapping (lifts murky shadows & rescues bright skies)
+ * 5. Soft Semantic Region Masks (Sky depth boost, lush foliage, Skin-tone protection!)
+ * 6. Exact iPhone Vivid / Leica / Cinema Photographic Style color grading
+ * 7. Parallel Multi-Scale Noise-Gated & Skin-Protected Super-Detail Sharpening
  */
 object AiPhotoEngine {
 
@@ -52,20 +55,22 @@ object AiPhotoEngine {
     private val parallelPool = Executors.newFixedThreadPool(workerCount)
 
     /**
-     * Full-resolution JPEG entry point for post-capture AI Enhancement + Filter Grading.
+     * Single-pass full-resolution JPEG pipeline:
+     * Bakes exact upright orientation (zero double-rotation), applies optional front mirror
+     * and exact aspect-ratio center crop, runs AI Smart HDR + Super-Detail + Photographic Style,
+     * and compresses once at high quality.
      */
     fun enhanceJpeg(
         jpegBytes: ByteArray,
+        rotationDegrees: Int,
+        mirrorHorizontally: Boolean,
+        targetAspect: AspectRatioOption,
         enableAi: Boolean,
         aiStrength: AiEnhanceStrength,
         filter: PhotoStyleFilter,
         filterIntensity: Float,
-        jpegQuality: Int = 98
+        jpegQuality: Int = 99
     ): Pair<ByteArray, AiSceneType> {
-        if (!enableAi && (filter == PhotoStyleFilter.ORIGINAL || filterIntensity <= 0.01f)) {
-            return Pair(jpegBytes, AiSceneType.BALANCED)
-        }
-
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, boundsOpts)
         val rawW = boundsOpts.outWidth
@@ -85,31 +90,91 @@ object AiPhotoEngine {
             inPreferredConfig = Bitmap.Config.ARGB_8888
             inMutable = true
         }
-        val bitmap = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, decodeOpts)
+        val decoded = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, decodeOpts)
             ?: return Pair(jpegBytes, AiSceneType.BALANCED)
 
-        val w = bitmap.width
-        val h = bitmap.height
-        val pixels = IntArray(w * h)
-        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        var working = decoded
+        try {
+            // 1. Bake exact upright rotation + optional horizontal mirror once
+            val normRot = ((rotationDegrees % 360) + 360) % 360
+            if (normRot != 0 || mirrorHorizontally) {
+                val matrix = Matrix()
+                if (normRot != 0) matrix.postRotate(normRot.toFloat())
+                if (mirrorHorizontally) matrix.postScale(-1f, 1f)
+                val transformed = Bitmap.createBitmap(working, 0, 0, working.width, working.height, matrix, true)
+                if (transformed !== working) {
+                    working.recycle()
+                    working = transformed
+                }
+            }
 
-        return try {
-            val analysis = enhancePixelsInPlace(
-                pixels = pixels,
-                width = w,
-                height = h,
-                enableAi = enableAi,
-                aiStrength = aiStrength,
-                filter = filter,
-                filterIntensity = filterIntensity
-            )
-            bitmap.setPixels(pixels, 0, w, 0, 0, w, h)
+            // 2. Center-crop to exact target aspect ratio so saved photo matches viewfinder 1:1
+            val cropped = cropToAspectIfNeeded(working, targetAspect)
+            if (cropped !== working) {
+                working.recycle()
+                working = cropped
+            }
+
+            // Ensure mutable bitmap for pixel writeback
+            if (!working.isMutable) {
+                val mutableCopy = working.copy(Bitmap.Config.ARGB_8888, true)
+                working.recycle()
+                working = mutableCopy
+            }
+
+            val needsEnhancement = enableAi || (filter != PhotoStyleFilter.ORIGINAL && filterIntensity > 0.01f)
+            val scene = if (needsEnhancement) {
+                val w = working.width
+                val h = working.height
+                val pixels = IntArray(w * h)
+                working.getPixels(pixels, 0, w, 0, 0, w, h)
+                val analysis = enhancePixelsInPlace(
+                    pixels = pixels,
+                    width = w,
+                    height = h,
+                    enableAi = enableAi,
+                    aiStrength = aiStrength,
+                    filter = filter,
+                    filterIntensity = filterIntensity
+                )
+                working.setPixels(pixels, 0, w, 0, 0, w, h)
+                analysis.scene
+            } else {
+                AiSceneType.BALANCED
+            }
+
             val baos = ByteArrayOutputStream(jpegBytes.size)
-            bitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(88, 100), baos)
-            Pair(baos.toByteArray(), analysis.scene)
+            working.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(88, 100), baos)
+            return Pair(baos.toByteArray(), scene)
         } finally {
-            bitmap.recycle()
+            if (!working.isRecycled) working.recycle()
         }
+    }
+
+    private fun cropToAspectIfNeeded(src: Bitmap, targetAspect: AspectRatioOption): Bitmap {
+        val w = src.width
+        val h = src.height
+        if (w <= 0 || h <= 0) return src
+
+        val currentRatio = w.toDouble() / h.toDouble()
+        val desiredRatio = when (targetAspect) {
+            AspectRatioOption.RATIO_1_1 -> 1.0
+            else -> if (h >= w) (1.0 / targetAspect.ratio) else targetAspect.ratio
+        }
+        if (abs(currentRatio - desiredRatio) <= 0.03) return src
+
+        val cropW: Int
+        val cropH: Int
+        if (currentRatio > desiredRatio) {
+            cropH = h
+            cropW = (h * desiredRatio).roundToInt().coerceIn(1, w)
+        } else {
+            cropW = w
+            cropH = (w / desiredRatio).roundToInt().coerceIn(1, h)
+        }
+        val left = ((w - cropW) / 2).coerceAtLeast(0)
+        val top = ((h - cropH) / 2).coerceAtLeast(0)
+        return Bitmap.createBitmap(src, left, top, cropW, cropH)
     }
 
     /**

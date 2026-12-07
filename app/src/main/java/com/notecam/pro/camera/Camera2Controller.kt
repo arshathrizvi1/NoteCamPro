@@ -71,6 +71,7 @@ interface CameraControllerListener {
 class Camera2Controller(
     private val context: Context,
     private val previewSurfaceProvider: () -> Surface?,
+    private val previewBufferConfigurer: (width: Int, height: Int, sensorOrientation: Int) -> Unit,
     private val listener: CameraControllerListener
 ) {
     private val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
@@ -84,6 +85,7 @@ class Camera2Controller(
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
     private var previewRequestBuilder: CaptureRequest.Builder? = null
+    private val pendingZoomRunnable = Runnable { applyRepeatingPreviewRequest() }
 
     private var jpegReader: ImageReader? = null
     private var rawReader: ImageReader? = null
@@ -300,15 +302,21 @@ class Camera2Controller(
 
     fun setZoomRatio(zoom: Float) {
         val lens = activeLens ?: return
-        currentZoomRatio = zoom.coerceIn(lens.minZoom, lens.maxZoom)
-        bgHandler?.post { applyRepeatingPreviewRequest() }
+        val clamped = zoom.coerceIn(lens.minZoom, lens.maxZoom)
+        if (kotlin.math.abs(clamped - currentZoomRatio) < 0.01f) return
+        currentZoomRatio = clamped
+        val handler = bgHandler ?: return
+        handler.removeCallbacks(pendingZoomRunnable)
+        handler.post(pendingZoomRunnable)
     }
 
     fun setExposureCompensation(evIndex: Int) {
         val lens = activeLens ?: return
         val clamped = evIndex.coerceIn(lens.evRange.lower, lens.evRange.upper)
         currentSettings = currentSettings.copy(exposureCompensation = clamped)
-        bgHandler?.post { applyRepeatingPreviewRequest() }
+        val handler = bgHandler ?: return
+        handler.removeCallbacks(pendingZoomRunnable)
+        handler.post(pendingZoomRunnable)
     }
 
     fun tapToFocus(touchX: Float, touchY: Float, viewWidth: Int, viewHeight: Int, lockAfterFocus: Boolean) {
@@ -457,6 +465,9 @@ class Camera2Controller(
             previewSizes = lens.previewSizes,
             targetSize = targetCaptureSize
         )
+
+        // Configure SurfaceTexture buffer size synchronously BEFORE createCaptureSession so frame 1 is never stretched!
+        previewBufferConfigurer(previewSize.width, previewSize.height, lens.sensorOrientation)
 
         postMain {
             listener.onPreviewSizeChosen(previewSize, targetCaptureSize)
@@ -713,7 +724,7 @@ class Camera2Controller(
 
         builder.set(CaptureRequest.CONTROL_AWB_MODE, s.whiteBalance.awbMode)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && lens.supportsZoomRatio) {
             builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, currentZoomRatio.coerceIn(lens.minZoom, lens.maxZoom))
         } else {
             val activeArray = activeCharacteristics?.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
@@ -1131,11 +1142,23 @@ class Camera2Controller(
         }
 
         val mirror = (lensSnapshot?.isFrontFacing == true) && s.mirrorFrontCamera
-        val cropSquare = s.aspectRatio == AspectRatioOption.RATIO_1_1
         val filterIntensity = s.filterIntensity / 100f
 
         processingExecutor.execute {
             try {
+                // CRITICAL: Read EXIF orientation & raw dimensions from the original Camera2 JPEG
+                // BEFORE any Bitmap merge/compression strips EXIF (fixes Xiaomi MediaTek double-rotation!).
+                val rawFirst = frames.first()
+                val sourceExifOrientation = com.notecam.pro.processing.JpegOrientationHelper.readExifOrientation(rawFirst)
+                val rawBounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeByteArray(rawFirst, 0, rawFirst.size, rawBounds)
+                val rotationDegrees = com.notecam.pro.processing.JpegOrientationHelper.resolveRotationDegrees(
+                    sourceExifOrientation = sourceExifOrientation,
+                    rawWidth = rawBounds.outWidth,
+                    rawHeight = rawBounds.outHeight,
+                    requestedJpegOrientation = exif.orientationDegrees
+                )
+
                 // Step 1: Multi-frame merge (Noise elimination / Dynamic Range Fusion)
                 val baseMergedBytes: ByteArray
                 val suffix: String
@@ -1177,9 +1200,12 @@ class Camera2Controller(
                     }
                 }
 
-                // Step 2: On-Device AI Engine + Selected iPhone Photographic Style Filter
+                // Step 2: Single-pass Upright Rotation + Mirror + Exact Aspect Crop + AI Engine + iPhone Filter
                 val (finalBytes, detectedScene) = AiPhotoEngine.enhanceJpeg(
                     jpegBytes = baseMergedBytes,
+                    rotationDegrees = rotationDegrees,
+                    mirrorHorizontally = mirror,
+                    targetAspect = s.aspectRatio,
                     enableAi = s.enableAiEngine,
                     aiStrength = s.aiStrength,
                     filter = s.photoFilter,
@@ -1193,13 +1219,10 @@ class Camera2Controller(
                     append(" Saved")
                 }
 
-                val uri = MediaStoreSaver.saveJpeg(
+                val uri = MediaStoreSaver.saveUprightJpeg(
                     context = context,
-                    rawJpegBytes = finalBytes,
+                    uprightJpegBytes = finalBytes,
                     suffix = suffix,
-                    jpegQuality = s.jpegQuality,
-                    mirrorHorizontally = mirror,
-                    cropSquare = cropSquare,
                     exifInfo = exif
                 )
 
