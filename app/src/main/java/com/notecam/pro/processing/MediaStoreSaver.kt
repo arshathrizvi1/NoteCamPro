@@ -55,7 +55,7 @@ object MediaStoreSaver {
         exifInfo: PhotoExifInfo
     ): Uri? {
         val processedBytes = if (mirrorHorizontally || cropSquare) {
-            transformJpeg(rawJpegBytes, mirrorHorizontally, cropSquare, jpegQuality)
+            transformJpeg(rawJpegBytes, mirrorHorizontally, cropSquare, jpegQuality, exifInfo.orientationDegrees)
         } else {
             rawJpegBytes
         }
@@ -180,7 +180,8 @@ object MediaStoreSaver {
         jpegBytes: ByteArray,
         mirrorHorizontally: Boolean,
         cropSquare: Boolean,
-        jpegQuality: Int
+        jpegQuality: Int,
+        fallbackOrientationDegrees: Int
     ): ByteArray {
         val sourceExif = try {
             ExifInterface(ByteArrayInputStream(jpegBytes))
@@ -189,8 +190,8 @@ object MediaStoreSaver {
         }
         val orientation = sourceExif?.getAttributeInt(
             ExifInterface.TAG_ORIENTATION,
-            ExifInterface.ORIENTATION_NORMAL
-        ) ?: ExifInterface.ORIENTATION_NORMAL
+            ExifInterface.ORIENTATION_UNDEFINED
+        ) ?: ExifInterface.ORIENTATION_UNDEFINED
 
         val original = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size) ?: return jpegBytes
         val matrix = Matrix()
@@ -200,6 +201,10 @@ object MediaStoreSaver {
             ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
             ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
             ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_UNDEFINED -> {
+                val deg = ((fallbackOrientationDegrees % 360) + 360) % 360
+                if (deg != 0) matrix.postRotate(deg.toFloat())
+            }
         }
         if (mirrorHorizontally) {
             matrix.postScale(-1f, 1f)

@@ -132,8 +132,11 @@ object CameraCapabilityInspector {
                     emptyList()
                 }
 
-                val previewSizes = (map.getOutputSizes(SurfaceHolder::class.java) ?: emptyArray())
-                    .map { Dims(it.width, it.height) }
+                val previewSizes = (
+                    map.getOutputSizes(android.graphics.SurfaceTexture::class.java)
+                        ?: map.getOutputSizes(SurfaceHolder::class.java)
+                        ?: emptyArray()
+                    ).map { Dims(it.width, it.height) }
 
                 val videoSizes = (map.getOutputSizes(MediaRecorder::class.java) ?: emptyArray())
                     .map { Dims(it.width, it.height) }

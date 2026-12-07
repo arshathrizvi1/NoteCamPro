@@ -25,7 +25,11 @@ object NightStackProcessor {
 
     private const val STRIP_HEIGHT = 512
 
-    fun stackJpegBurst(frames: List<ByteArray>, jpegQuality: Int = 98): ByteArray {
+    fun stackJpegBurst(
+        frames: List<ByteArray>,
+        jpegQuality: Int = 98,
+        shadowLiftStrength: Float = 0.22f
+    ): ByteArray {
         if (frames.isEmpty()) return ByteArray(0)
         if (frames.size == 1) return frames.first()
 
@@ -72,7 +76,7 @@ object NightStackProcessor {
 
                 if (valid >= 2) {
                     val activeArrays = Array(valid) { stripBuffers[it] }
-                    stackStripPixels(activeArrays, width, stripH, outBuf)
+                    stackStripPixels(activeArrays, width, stripH, outBuf, shadowLiftStrength)
                     outputBitmap.setPixels(outBuf, 0, width, 0, y, width, stripH)
                 } else if (valid == 1) {
                     outputBitmap.setPixels(stripBuffers[0], 0, width, 0, y, width, stripH)

@@ -3,6 +3,8 @@ package com.notecam.pro.camera
 import android.content.Context
 import android.content.SharedPreferences
 import android.hardware.camera2.CaptureRequest
+import com.notecam.pro.processing.AiEnhanceStrength
+import com.notecam.pro.processing.PhotoStyleFilter
 
 enum class CameraMode(val label: String) {
     NIGHT("NIGHT"),
@@ -70,12 +72,18 @@ data class CameraSettings(
     val flashMode: FlashMode = FlashMode.AUTO,
     val gridType: GridType = GridType.THIRDS,
     val timerSeconds: Int = 0,
-    val jpegQuality: Int = 98,
+    val jpegQuality: Int = 99,
     val videoResolution: VideoResolutionOption = VideoResolutionOption.UHD_4K,
     val videoFps: VideoFpsOption = VideoFpsOption.FPS_60,
     val videoCodec: VideoCodecOption = VideoCodecOption.HEVC_H265,
     val videoBitrate: VideoBitrateOption = VideoBitrateOption.MBPS_30,
-    val enableHardwareHdr: Boolean = true,
+    // v2.0 AI Photo Engine + Live iPhone Photographic Styles
+    val photoFilter: PhotoStyleFilter = PhotoStyleFilter.IPHONE_VIVID,
+    val filterIntensity: Int = 85,
+    val enableAiEngine: Boolean = true,
+    val aiStrength: AiEnhanceStrength = AiEnhanceStrength.BALANCED,
+    val enableMultiFramePhoto: Boolean = true,
+    val enableHardwareHdr: Boolean = false,
     val enableHdr10Video: Boolean = true,
     val enableStabilization: Boolean = true,
     val enableRawDng: Boolean = false,
@@ -84,7 +92,7 @@ data class CameraSettings(
     val enableShutterSound: Boolean = true,
     val mirrorFrontCamera: Boolean = true,
     val enableHistogram: Boolean = false,
-    // Runtime Pro manual state (not persisted across cold launches so users don't get stuck dark)
+    // Runtime Pro manual state
     val manualIso: Int? = null,
     val manualExposureNs: Long? = null,
     val manualFocusDistance: Float? = null,
@@ -94,7 +102,7 @@ data class CameraSettings(
 
 class CameraSettingsStore(context: Context) {
     private val prefs: SharedPreferences =
-        context.getSharedPreferences("notecam_pro_prefs", Context.MODE_PRIVATE)
+        context.getSharedPreferences("notecam_pro_prefs_v2", Context.MODE_PRIVATE)
 
     fun load(): CameraSettings {
         return CameraSettings(
@@ -103,12 +111,17 @@ class CameraSettingsStore(context: Context) {
             flashMode = enumValueOrDefault(prefs.getString("flash", null), FlashMode.AUTO),
             gridType = enumValueOrDefault(prefs.getString("grid", null), GridType.THIRDS),
             timerSeconds = prefs.getInt("timer", 0).takeIf { it in listOf(0, 3, 5, 10) } ?: 0,
-            jpegQuality = prefs.getInt("jpeg_quality", 98).coerceIn(85, 100),
+            jpegQuality = prefs.getInt("jpeg_quality", 99).coerceIn(85, 100),
             videoResolution = enumValueOrDefault(prefs.getString("video_res", null), VideoResolutionOption.UHD_4K),
             videoFps = enumValueOrDefault(prefs.getString("video_fps", null), VideoFpsOption.FPS_60),
             videoCodec = enumValueOrDefault(prefs.getString("video_codec", null), VideoCodecOption.HEVC_H265),
             videoBitrate = enumValueOrDefault(prefs.getString("video_bitrate", null), VideoBitrateOption.MBPS_30),
-            enableHardwareHdr = prefs.getBoolean("hw_hdr", true),
+            photoFilter = enumValueOrDefault(prefs.getString("photo_filter", null), PhotoStyleFilter.IPHONE_VIVID),
+            filterIntensity = prefs.getInt("filter_intensity", 85).coerceIn(0, 100),
+            enableAiEngine = prefs.getBoolean("ai_engine", true),
+            aiStrength = enumValueOrDefault(prefs.getString("ai_strength", null), AiEnhanceStrength.BALANCED),
+            enableMultiFramePhoto = prefs.getBoolean("mf_photo", true),
+            enableHardwareHdr = prefs.getBoolean("hw_hdr", false),
             enableHdr10Video = prefs.getBoolean("hdr10_video", true),
             enableStabilization = prefs.getBoolean("stab", true),
             enableRawDng = prefs.getBoolean("raw_dng", false),
@@ -132,6 +145,11 @@ class CameraSettingsStore(context: Context) {
             .putString("video_fps", settings.videoFps.name)
             .putString("video_codec", settings.videoCodec.name)
             .putString("video_bitrate", settings.videoBitrate.name)
+            .putString("photo_filter", settings.photoFilter.name)
+            .putInt("filter_intensity", settings.filterIntensity)
+            .putBoolean("ai_engine", settings.enableAiEngine)
+            .putString("ai_strength", settings.aiStrength.name)
+            .putBoolean("mf_photo", settings.enableMultiFramePhoto)
             .putBoolean("hw_hdr", settings.enableHardwareHdr)
             .putBoolean("hdr10_video", settings.enableHdr10Video)
             .putBoolean("stab", settings.enableStabilization)

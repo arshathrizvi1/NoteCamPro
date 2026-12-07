@@ -217,10 +217,63 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="PHOTO &amp; HDR ENGINE"
+            android:text="AI ENHANCEMENT &amp; PHOTO ENGINE"
             android:textColor="@color/text_secondary"
             android:textSize="11sp"
             android:textStyle="bold" />
+
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/switchAiEngine"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="On-Device AI Engine (Smart HDR, AWB, Super-Detail)"
+            android:textColor="@color/text_primary" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="AI Detail &amp; Clarity Strength"
+            android:textColor="@color/text_primary"
+            android:textSize="14sp" />
+
+        <com.google.android.material.chip.ChipGroup
+            android:id="@+id/chipGroupAiStrength"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            app:selectionRequired="true"
+            app:singleSelection="true">
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipAiNatural"
+                style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Natural" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipAiBalanced"
+                style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Balanced" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipAiUltra"
+                style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Ultra Crisp" />
+        </com.google.android.material.chip.ChipGroup>
+
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/switchMultiFramePhoto"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="3-Frame Smart Noise Fusion in Photo Mode"
+            android:textColor="@color/text_primary" />
 
         <TextView
             android:layout_width="wrap_content"

@@ -1,7 +1,9 @@
 package com.notecam.pro.camera
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.ImageFormat
 import android.graphics.Rect
 import android.hardware.camera2.CameraCaptureSession
@@ -11,6 +13,7 @@ import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureFailure
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.DngCreator
 import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.DynamicRangeProfiles
@@ -28,19 +31,20 @@ import android.os.HandlerThread
 import android.os.Looper
 import android.util.Range
 import android.view.Surface
-import android.view.SurfaceHolder
+import androidx.core.content.ContextCompat
+import com.notecam.pro.processing.AiPhotoEngine
+import com.notecam.pro.processing.AiSceneType
 import com.notecam.pro.processing.HdrFusionProcessor
 import com.notecam.pro.processing.MediaStoreSaver
 import com.notecam.pro.processing.NightStackProcessor
 import com.notecam.pro.processing.PendingVideoTarget
 import com.notecam.pro.processing.PhotoExifInfo
-import java.io.ByteArrayOutputStream
+import com.notecam.pro.processing.PhotoStyleFilter
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 
 interface CameraControllerListener {
     fun onPreviewSizeChosen(previewSize: Dims, captureSize: Dims)
@@ -51,17 +55,22 @@ interface CameraControllerListener {
     fun onRecordingStateChanged(isRecording: Boolean, isPaused: Boolean)
     fun onLiveStatsUpdated(iso: Int?, exposureNs: Long?)
     fun onHistogramUpdated(bins: FloatArray)
+    fun onAiSceneUpdated(scene: AiSceneType)
     fun onStatusMessage(message: String)
     fun onError(message: String)
 }
 
 /**
- * Low-latency Camera2 controller engineered for Redmi Note 14 (HyperOS / MediaTek)
- * and modern Android 10–16 devices.
+ * Low-latency Camera2 controller v2.0 engineered for Redmi Note 14 (HyperOS / MediaTek):
+ * - Feeds OpenGL ES 2.0 SurfaceTexture for live 60fps iPhone Vivid & Photographic Styles
+ * - Pre-capture AF convergence wait so every photo is tack-sharp
+ * - 3-Frame Zero-Shutter-Lag Smart Photo Stacking + On-Device AI Enhancement Engine
+ * - 3-Frame Exposure-Bracketed HDR+ Fusion & 4-Frame Night Stacking
+ * - High-Bitrate 4K / 1080p60 HEVC & 10-bit HLG10 Video
  */
 class Camera2Controller(
     private val context: Context,
-    private val surfaceHolder: SurfaceHolder,
+    private val previewSurfaceProvider: () -> Surface?,
     private val listener: CameraControllerListener
 ) {
     private val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
@@ -78,7 +87,7 @@ class Camera2Controller(
 
     private var jpegReader: ImageReader? = null
     private var rawReader: ImageReader? = null
-    private var histogramReader: ImageReader? = null
+    private var analyzerReader: ImageReader? = null
 
     private var activeLens: CameraLensInfo? = null
     private var activeCharacteristics: CameraCharacteristics? = null
@@ -100,7 +109,10 @@ class Camera2Controller(
     private var lastIso: Int? = null
 
     @Volatile
-    private var lastHistogramUpdateMs: Long = 0L
+    private var lastAfState: Int = CaptureResult.CONTROL_AF_STATE_INACTIVE
+
+    @Volatile
+    private var lastAnalyzerUpdateMs: Long = 0L
 
     @Volatile
     private var lastStatsUpdateMs: Long = 0L
@@ -109,7 +121,7 @@ class Camera2Controller(
     private val isCapturing = AtomicBoolean(false)
     private var pendingBurstTargetCount = 0
     private var pendingBurstMode: CameraMode = CameraMode.PHOTO
-    private var pendingBurstOrientation: Int = 0
+    private var pendingMultiFramePhoto: Boolean = false
     private var pendingBurstMeta: PhotoExifInfo = PhotoExifInfo()
     private val collectedJpegFrames = CopyOnWriteArrayList<ByteArray>()
     private var pendingRawResult: TotalCaptureResult? = null
@@ -157,8 +169,6 @@ class Camera2Controller(
 
     fun getCurrentZoom(): Float = currentZoomRatio
 
-    fun isAeAfLocked(): Boolean = isAeAfLocked
-
     @SuppressLint("MissingPermission")
     fun openCamera(lens: CameraLensInfo, settings: CameraSettings, resetZoom: Boolean = true) {
         startBackgroundThread()
@@ -168,10 +178,10 @@ class Camera2Controller(
             closeCameraInternal()
             activeLens = lens
             currentSettings = settings
-            if (resetZoom) {
-                currentZoomRatio = 1.0f.coerceIn(lens.minZoom, lens.maxZoom)
+            currentZoomRatio = if (resetZoom) {
+                1.0f.coerceIn(lens.minZoom, lens.maxZoom)
             } else {
-                currentZoomRatio = currentZoomRatio.coerceIn(lens.minZoom, lens.maxZoom)
+                currentZoomRatio.coerceIn(lens.minZoom, lens.maxZoom)
             }
             isAeAfLocked = false
 
@@ -252,28 +262,19 @@ class Camera2Controller(
             pendingRawImage = null
             pendingRawResult = null
 
-            try {
-                captureSession?.stopRepeating()
-            } catch (_: Exception) {
-            }
-            try {
-                captureSession?.close()
-            } catch (_: Exception) {
-            }
+            try { captureSession?.stopRepeating() } catch (_: Exception) {}
+            try { captureSession?.close() } catch (_: Exception) {}
             captureSession = null
 
-            try {
-                cameraDevice?.close()
-            } catch (_: Exception) {
-            }
+            try { cameraDevice?.close() } catch (_: Exception) {}
             cameraDevice = null
 
             jpegReader?.close()
             jpegReader = null
             rawReader?.close()
             rawReader = null
-            histogramReader?.close()
-            histogramReader = null
+            analyzerReader?.close()
+            analyzerReader = null
 
             mediaRecorder?.release()
             mediaRecorder = null
@@ -283,9 +284,6 @@ class Camera2Controller(
         }
     }
 
-    /**
-     * Reconfigures capture parameters smoothly without tearing down the session when possible.
-     */
     fun updateSettings(newSettings: CameraSettings, requiresSessionRebuild: Boolean) {
         val handler = bgHandler ?: return
         handler.post {
@@ -311,14 +309,6 @@ class Camera2Controller(
         val clamped = evIndex.coerceIn(lens.evRange.lower, lens.evRange.upper)
         currentSettings = currentSettings.copy(exposureCompensation = clamped)
         bgHandler?.post { applyRepeatingPreviewRequest() }
-    }
-
-    fun toggleAeAfLock(lock: Boolean) {
-        isAeAfLocked = lock
-        bgHandler?.post {
-            activeFocusResetRunnable?.let { bgHandler?.removeCallbacks(it) }
-            applyRepeatingPreviewRequest()
-        }
     }
 
     fun tapToFocus(touchX: Float, touchY: Float, viewWidth: Int, viewHeight: Int, lockAfterFocus: Boolean) {
@@ -357,11 +347,9 @@ class Camera2Controller(
             isAeAfLocked = lockAfterFocus
 
             try {
-                // Cancel previous AF trigger first
                 builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_CANCEL)
                 session.capture(builder.build(), previewCallback, handler)
 
-                // Set manual focus off so AF works on tap
                 currentSettings = currentSettings.copy(manualFocusDistance = null)
                 val maxAfRegions = chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0
                 val maxAeRegions = chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0
@@ -376,12 +364,10 @@ class Camera2Controller(
                 builder.set(CaptureRequest.CONTROL_AE_LOCK, false)
                 session.capture(builder.build(), previewCallback, handler)
 
-                // Continue repeating with focus region
                 builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE)
                 builder.set(CaptureRequest.CONTROL_AE_LOCK, lockAfterFocus)
                 session.setRepeatingRequest(builder.build(), previewCallback, handler)
 
-                // Return to continuous autofocus after 4s unless AE/AF Lock is active
                 activeFocusResetRunnable?.let { handler.removeCallbacks(it) }
                 if (!lockAfterFocus) {
                     val reset = Runnable {
@@ -430,23 +416,15 @@ class Camera2Controller(
         val device = cameraDevice ?: return
         val lens = activeLens ?: return
         val handler = bgHandler ?: return
-        val previewSurface = surfaceHolder.surface
-        if (previewSurface == null || !previewSurface.isValid) {
-            return
-        }
+        val previewSurface = previewSurfaceProvider()
+        if (previewSurface == null || !previewSurface.isValid) return
 
-        try {
-            captureSession?.close()
-        } catch (_: Exception) {
-        }
+        try { captureSession?.close() } catch (_: Exception) {}
         captureSession = null
 
-        jpegReader?.close()
-        jpegReader = null
-        rawReader?.close()
-        rawReader = null
-        histogramReader?.close()
-        histogramReader = null
+        jpegReader?.close(); jpegReader = null
+        rawReader?.close(); rawReader = null
+        analyzerReader?.close(); analyzerReader = null
 
         val isVideoMode = currentSettings.mode == CameraMode.VIDEO
         val targetCaptureSize: Dims
@@ -480,9 +458,7 @@ class Camera2Controller(
             targetSize = targetCaptureSize
         )
 
-        // Update SurfaceView size on UI thread cleanly
         postMain {
-            surfaceHolder.setFixedSize(previewSize.width, previewSize.height)
             listener.onPreviewSizeChosen(previewSize, targetCaptureSize)
         }
 
@@ -503,7 +479,6 @@ class Camera2Controller(
             }
             outputSurfaces.add(jpegReader!!.surface)
 
-            // Attach RAW_SENSOR ImageReader only when RAW DNG is toggled on and supported
             if (currentSettings.enableRawDng && lens.supportsRawDng &&
                 (currentSettings.mode == CameraMode.PHOTO || currentSettings.mode == CameraMode.PRO)
             ) {
@@ -525,19 +500,19 @@ class Camera2Controller(
                 }
             }
 
-            // Optional lightweight live histogram YUV stream (320x240)
-            if (currentSettings.enableHistogram) {
-                histogramReader = ImageReader.newInstance(320, 240, ImageFormat.YUV_420_888, 2).apply {
+            // Lightweight YUV analyzer drives both Live AI Scene Detection & Live Histogram
+            if (currentSettings.enableHistogram || currentSettings.enableAiEngine) {
+                analyzerReader = ImageReader.newInstance(320, 240, ImageFormat.YUV_420_888, 2).apply {
                     setOnImageAvailableListener({ reader ->
                         val img = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
-                        processHistogramImage(img)
+                        processAnalyzerImage(img)
                     }, handler)
                 }
-                outputSurfaces.add(histogramReader!!.surface)
+                outputSurfaces.add(analyzerReader!!.surface)
             }
         }
 
-        isHdr10VideoActive = useHdr10
+        isHdr10VideoActive = false
 
         val stateCallback = object : CameraCaptureSession.StateCallback() {
             override fun onConfigured(session: CameraCaptureSession) {
@@ -550,7 +525,7 @@ class Camera2Controller(
                     val template = if (isVideoMode) CameraDevice.TEMPLATE_RECORD else CameraDevice.TEMPLATE_PREVIEW
                     val builder = device.createCaptureRequest(template)
                     builder.addTarget(previewSurface)
-                    histogramReader?.surface?.let { builder.addTarget(it) }
+                    analyzerReader?.surface?.let { builder.addTarget(it) }
                     previewRequestBuilder = builder
                     applyRepeatingPreviewRequest()
                     postMain {
@@ -558,7 +533,7 @@ class Camera2Controller(
                             lens = lens,
                             activeVideoSize = if (isVideoMode) activeVideoSize else null,
                             activeVideoFps = activeVideoFpsRange.second,
-                            isHdr10Active = isHdr10VideoActive
+                            isHdr10Active = useHdr10 && lens.supportsHdr10Video
                         )
                     }
                 } catch (e: Exception) {
@@ -567,10 +542,11 @@ class Camera2Controller(
             }
 
             override fun onConfigureFailed(session: CameraCaptureSession) {
-                if (useHdr10) {
-                    // Graceful fallback from 10-bit HLG10 to 8-bit SDR if HAL rejects profile
-                    isHdr10VideoActive = false
-                    createPreviewSessionInternal(useHdr10 = false)
+                // Retry without analyzer surface in case a lens caps concurrent stream count at 2
+                if (analyzerReader != null) {
+                    analyzerReader?.close()
+                    analyzerReader = null
+                    createMinimalSessionInternal(device, lens, previewSurface, isVideoMode, handler)
                 } else {
                     postMain { listener.onError("Camera session configuration failed on this lens.") }
                 }
@@ -579,13 +555,7 @@ class Camera2Controller(
 
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val configs = outputSurfaces.map { surface ->
-                    OutputConfiguration(surface).apply {
-                        if (useHdr10 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            dynamicRangeProfile = DynamicRangeProfiles.HLG10
-                        }
-                    }
-                }
+                val configs = outputSurfaces.map { OutputConfiguration(it) }
                 val sessionConfig = SessionConfiguration(
                     SessionConfiguration.SESSION_REGULAR,
                     configs,
@@ -598,11 +568,56 @@ class Camera2Controller(
                 device.createCaptureSession(outputSurfaces, stateCallback, handler)
             }
         } catch (e: Exception) {
-            if (useHdr10) {
-                createPreviewSessionInternal(useHdr10 = false)
-            } else {
-                postMain { listener.onError("Failed to create capture session: ${e.message}") }
+            postMain { listener.onError("Failed to create capture session: ${e.message}") }
+        }
+    }
+
+    private fun createMinimalSessionInternal(
+        device: CameraDevice,
+        lens: CameraLensInfo,
+        previewSurface: Surface,
+        isVideoMode: Boolean,
+        handler: Handler
+    ) {
+        val minimalSurfaces = mutableListOf(previewSurface)
+        jpegReader?.surface?.let { minimalSurfaces.add(it) }
+        val cb = object : CameraCaptureSession.StateCallback() {
+            override fun onConfigured(session: CameraCaptureSession) {
+                captureSession = session
+                try {
+                    val builder = device.createCaptureRequest(
+                        if (isVideoMode) CameraDevice.TEMPLATE_RECORD else CameraDevice.TEMPLATE_PREVIEW
+                    )
+                    builder.addTarget(previewSurface)
+                    previewRequestBuilder = builder
+                    applyRepeatingPreviewRequest()
+                    postMain {
+                        listener.onCameraReady(
+                            lens = lens,
+                            activeVideoSize = if (isVideoMode) activeVideoSize else null,
+                            activeVideoFps = activeVideoFpsRange.second,
+                            isHdr10Active = false
+                        )
+                    }
+                } catch (_: Exception) {
+                }
             }
+
+            override fun onConfigureFailed(session: CameraCaptureSession) {
+                postMain { listener.onError("Unable to start preview on this lens.") }
+            }
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val cfgs = minimalSurfaces.map { OutputConfiguration(it) }
+                device.createCaptureSession(
+                    SessionConfiguration(SessionConfiguration.SESSION_REGULAR, cfgs, { handler.post(it) }, cb)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                device.createCaptureSession(minimalSurfaces, cb, handler)
+            }
+        } catch (_: Exception) {
         }
     }
 
@@ -629,10 +644,11 @@ class Camera2Controller(
             lens.supportsManualSensor &&
             (s.manualIso != null || s.manualExposureNs != null)
 
-        // Control mode + Hardware Scene HDR (in standard Photo mode when auto exposure)
+        // Only engage MediaTek SCENE_MODE_HDR if user explicitly turned it on AND AI multi-frame is off
         val useHardwareSceneHdr = !isProManualExposure &&
             s.mode == CameraMode.PHOTO &&
             s.enableHardwareHdr &&
+            !s.enableAiEngine &&
             lens.supportsHardwareHdr &&
             s.flashMode != FlashMode.ON &&
             s.flashMode != FlashMode.TORCH
@@ -644,7 +660,6 @@ class Camera2Controller(
             builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
         }
 
-        // Exposure / Flash / ISO / Shutter
         if (isProManualExposure) {
             builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
             val isoRange = lens.isoRange
@@ -659,11 +674,8 @@ class Camera2Controller(
             builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, targetExp)
             builder.set(
                 CaptureRequest.FLASH_MODE,
-                if (s.flashMode == FlashMode.TORCH && lens.hasFlash) {
-                    CaptureRequest.FLASH_MODE_TORCH
-                } else {
-                    CaptureRequest.FLASH_MODE_OFF
-                }
+                if (s.flashMode == FlashMode.TORCH && lens.hasFlash) CaptureRequest.FLASH_MODE_TORCH
+                else CaptureRequest.FLASH_MODE_OFF
             )
         } else {
             val aeMode = when {
@@ -684,7 +696,6 @@ class Camera2Controller(
             builder.set(CaptureRequest.CONTROL_AE_LOCK, isAeAfLocked)
         }
 
-        // Focus mode (Manual Focus in Pro vs Continuous Picture/Video)
         if (s.mode == CameraMode.PRO && lens.supportsManualFocus && s.manualFocusDistance != null) {
             builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
             builder.set(
@@ -700,15 +711,10 @@ class Camera2Controller(
             builder.set(CaptureRequest.CONTROL_AF_MODE, afMode)
         }
 
-        // White Balance
         builder.set(CaptureRequest.CONTROL_AWB_MODE, s.whiteBalance.awbMode)
 
-        // Zoom
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            builder.set(
-                CaptureRequest.CONTROL_ZOOM_RATIO,
-                currentZoomRatio.coerceIn(lens.minZoom, lens.maxZoom)
-            )
+            builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, currentZoomRatio.coerceIn(lens.minZoom, lens.maxZoom))
         } else {
             val activeArray = activeCharacteristics?.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
             if (activeArray != null) {
@@ -720,7 +726,6 @@ class Camera2Controller(
             }
         }
 
-        // FPS range in video mode
         if (s.mode == CameraMode.VIDEO) {
             builder.set(
                 CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
@@ -728,7 +733,6 @@ class Camera2Controller(
             )
         }
 
-        // Optical & Electronic Image Stabilization
         if (s.enableStabilization) {
             if (lens.supportsOis) {
                 builder.set(
@@ -762,7 +766,6 @@ class Camera2Controller(
             )
         }
 
-        // ISP Quality Tuning: FAST on viewfinder for zero lag, HIGH_QUALITY on still captures!
         if (isStillCapture) {
             setIfSupported(builder, CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_HIGH_QUALITY, lens.edgeModes)
             setIfSupported(
@@ -807,48 +810,109 @@ class Camera2Controller(
     }
 
     // ═══════════════════════════════════════════════════════════════
-    // PHOTO CAPTURE (SINGLE / HDR+ 3-FRAME / NIGHT 4-FRAME / RAW DNG)
+    // PHOTO CAPTURE WITH PRE-FOCUS LOCK + 3-FRAME AI DETAIL STACKING
     // ═══════════════════════════════════════════════════════════════
 
     fun capturePhoto() {
         val handler = bgHandler ?: return
         handler.post {
             if (isRecording || !isCapturing.compareAndSet(false, true)) return@post
-            val device = cameraDevice
-            val session = captureSession
-            val lens = activeLens
-            val reader = jpegReader
-            if (device == null || session == null || lens == null || reader == null) {
-                isCapturing.set(false)
-                return@post
+            waitForAfConvergenceThenCapture(handler, attemptsLeft = 6)
+        }
+    }
+
+    private fun waitForAfConvergenceThenCapture(handler: Handler, attemptsLeft: Int) {
+        val isManualFocus = currentSettings.mode == CameraMode.PRO && currentSettings.manualFocusDistance != null
+        val isScanning = lastAfState == CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN ||
+            lastAfState == CaptureResult.CONTROL_AF_STATE_PASSIVE_SCAN
+
+        if (!isManualFocus && isScanning && attemptsLeft > 0) {
+            handler.postDelayed({ waitForAfConvergenceThenCapture(handler, attemptsLeft - 1) }, 55L)
+            return
+        }
+        dispatchPhotoCapture(handler)
+    }
+
+    private fun dispatchPhotoCapture(handler: Handler) {
+        val device = cameraDevice
+        val session = captureSession
+        val lens = activeLens
+        val reader = jpegReader
+        if (device == null || session == null || lens == null || reader == null) {
+            isCapturing.set(false)
+            return
+        }
+
+        val mode = currentSettings.mode
+        val jpegOrientation = ResolutionSelector.computeJpegOrientation(
+            sensorOrientation = lens.sensorOrientation,
+            deviceOrientationDegrees = deviceOrientationDegrees,
+            isFrontFacing = lens.isFrontFacing
+        )
+
+        collectedJpegFrames.clear()
+        pendingBurstMode = mode
+        pendingMultiFramePhoto = false
+        pendingBurstMeta = PhotoExifInfo(
+            orientationDegrees = jpegOrientation,
+            iso = currentSettings.manualIso ?: lastIso,
+            exposureTimeNs = currentSettings.manualExposureNs ?: lastExposureTimeNs,
+            aperture = lens.aperture,
+            focalLengthMm = lens.focalLengthMm,
+            modeTag = "${mode.label}_${currentSettings.photoFilter.shortBadge}"
+        )
+
+        postMain { listener.onCaptureStarted(mode) }
+
+        val useSmartMultiFramePhoto = mode == CameraMode.PHOTO &&
+            currentSettings.enableAiEngine &&
+            currentSettings.enableMultiFramePhoto &&
+            !currentSettings.enableHiResPhoto &&
+            !currentSettings.enableRawDng &&
+            currentSettings.flashMode != FlashMode.ON
+
+        when {
+            mode == CameraMode.HDR_PLUS -> executeHdrPlusCapture(device, session, lens, reader, jpegOrientation, handler)
+            mode == CameraMode.NIGHT -> executeNightBurstCapture(device, session, lens, reader, jpegOrientation, handler)
+            useSmartMultiFramePhoto -> executeSmartPhotoBurstCapture(device, session, lens, reader, jpegOrientation, handler)
+            else -> executeSinglePhotoCapture(device, session, lens, reader, jpegOrientation, handler)
+        }
+    }
+
+    /**
+     * Rapid 3-frame Zero-Shutter-Lag burst for default AI Photo mode (<200ms).
+     * Slashes MediaTek sensor noise before our AI Super-Detail & iPhone Vivid engine runs!
+     */
+    private fun executeSmartPhotoBurstCapture(
+        device: CameraDevice,
+        session: CameraCaptureSession,
+        lens: CameraLensInfo,
+        reader: ImageReader,
+        jpegOrientation: Int,
+        handler: Handler
+    ) {
+        pendingMultiFramePhoto = true
+        pendingBurstTargetCount = 3
+        scheduleBurstTimeout(4200L)
+        postMain { listener.onProcessingStateChanged(true, "AI Smart Burst...") }
+
+        try {
+            val requests = (0 until 3).map {
+                device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                    addTarget(reader.surface)
+                    applyCommonRequestParams(this, lens, isStillCapture = true)
+                    // Avoid double-smearing: fast ISP denoise + our 3-frame median stack preserves crisp micro-detail!
+                    if (lens.noiseReductionModes.contains(CaptureRequest.NOISE_REDUCTION_MODE_FAST)) {
+                        set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_FAST)
+                    }
+                    set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation)
+                    set(CaptureRequest.JPEG_QUALITY, 100.toByte())
+                }.build()
             }
-
-            val mode = currentSettings.mode
-            val jpegOrientation = ResolutionSelector.computeJpegOrientation(
-                sensorOrientation = lens.sensorOrientation,
-                deviceOrientationDegrees = deviceOrientationDegrees,
-                isFrontFacing = lens.isFrontFacing
-            )
-
-            collectedJpegFrames.clear()
-            pendingBurstMode = mode
-            pendingBurstOrientation = jpegOrientation
-            pendingBurstMeta = PhotoExifInfo(
-                orientationDegrees = jpegOrientation,
-                iso = currentSettings.manualIso ?: lastIso,
-                exposureTimeNs = currentSettings.manualExposureNs ?: lastExposureTimeNs,
-                aperture = lens.aperture,
-                focalLengthMm = lens.focalLengthMm,
-                modeTag = mode.label
-            )
-
-            postMain { listener.onCaptureStarted(mode) }
-
-            when (mode) {
-                CameraMode.HDR_PLUS -> executeHdrPlusCapture(device, session, lens, reader, jpegOrientation, handler)
-                CameraMode.NIGHT -> executeNightBurstCapture(device, session, lens, reader, jpegOrientation, handler)
-                else -> executeSinglePhotoCapture(device, session, lens, reader, jpegOrientation, handler)
-            }
+            session.captureBurst(requests, null, handler)
+        } catch (e: Exception) {
+            pendingMultiFramePhoto = false
+            executeSinglePhotoCapture(device, session, lens, reader, jpegOrientation, handler)
         }
     }
 
@@ -872,7 +936,7 @@ class Camera2Controller(
             }
             applyCommonRequestParams(builder, lens, isStillCapture = true)
             builder.set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation)
-            builder.set(CaptureRequest.JPEG_QUALITY, currentSettings.jpegQuality.toByte())
+            builder.set(CaptureRequest.JPEG_QUALITY, 100.toByte())
 
             session.capture(
                 builder.build(),
@@ -924,30 +988,19 @@ class Camera2Controller(
         val expRange = lens.exposureTimeRangeNs
         val isoRange = lens.isoRange
 
-        // Fast Path: Instant 3-frame manual-exposure burst (<250ms total -> near-zero hand shake!)
         if (lens.supportsManualSensor && baseExp != null && baseIso != null && expRange != null && isoRange != null) {
             try {
-                // -2 EV under-exposed frame (protects bright skies & highlights)
                 val underExp = (baseExp / 4L).coerceIn(expRange.lower, expRange.upper)
                 val underIso = baseIso.coerceIn(isoRange.lower, isoRange.upper)
-
-                // 0 EV reference frame
                 val midExp = baseExp.coerceIn(expRange.lower, expRange.upper)
                 val midIso = baseIso.coerceIn(isoRange.lower, isoRange.upper)
-
-                // +2 EV over-exposed frame (recovers shadows without exceeding safe handheld 1/15s shutter)
                 val maxHandheldExp = 66_666_666L.coerceIn(expRange.lower, expRange.upper)
                 val desiredOverExp = baseExp * 4L
                 val overExp = desiredOverExp.coerceAtMost(maxHandheldExp).coerceIn(expRange.lower, expRange.upper)
                 val remainingGain = (desiredOverExp.toDouble() / overExp.coerceAtLeast(1L).toDouble()).coerceIn(1.0, 2.5)
                 val overIso = (baseIso * remainingGain).toInt().coerceIn(isoRange.lower, isoRange.upper)
 
-                val brackets = listOf(
-                    Pair(underExp, underIso),
-                    Pair(midExp, midIso),
-                    Pair(overExp, overIso)
-                )
-
+                val brackets = listOf(Pair(underExp, underIso), Pair(midExp, midIso), Pair(overExp, overIso))
                 val requests = brackets.map { (exp, iso) ->
                     device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
                         addTarget(reader.surface)
@@ -957,18 +1010,15 @@ class Camera2Controller(
                         set(CaptureRequest.SENSOR_EXPOSURE_TIME, exp)
                         set(CaptureRequest.SENSOR_SENSITIVITY, iso)
                         set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation)
-                        set(CaptureRequest.JPEG_QUALITY, currentSettings.jpegQuality.toByte())
+                        set(CaptureRequest.JPEG_QUALITY, 100.toByte())
                     }.build()
                 }
-
                 session.captureBurst(requests, null, handler)
                 return
             } catch (_: Exception) {
-                // Fall through to EV compensation bracketing path
             }
         }
 
-        // Fallback Path for LIMITED HALs: 3-step EV Compensation bracketing with brief AE settle
         val stepsFor2Ev = (2.0f / lens.evStep.coerceAtLeast(0.1f)).toInt().coerceAtLeast(2)
         val evSteps = listOf(
             (currentSettings.exposureCompensation - stepsFor2Ev).coerceIn(lens.evRange.lower, lens.evRange.upper),
@@ -989,7 +1039,6 @@ class Camera2Controller(
                 }
             } catch (_: Exception) {
             }
-
             handler.postDelayed({
                 try {
                     val still = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
@@ -997,7 +1046,7 @@ class Camera2Controller(
                         applyCommonRequestParams(this, lens, isStillCapture = true)
                         set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, ev)
                         set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation)
-                        set(CaptureRequest.JPEG_QUALITY, currentSettings.jpegQuality.toByte())
+                        set(CaptureRequest.JPEG_QUALITY, 100.toByte())
                     }
                     session.capture(still.build(), null, handler)
                 } catch (_: Exception) {
@@ -1009,7 +1058,6 @@ class Camera2Controller(
                 }
             }, 220L)
         }
-
         captureBracketIndex(0)
     }
 
@@ -1031,12 +1079,11 @@ class Camera2Controller(
                 device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
                     addTarget(reader.surface)
                     applyCommonRequestParams(this, lens, isStillCapture = true)
-                    // Use minimal/fast ISP denoise so our multi-frame stack preserves sharp texture
                     if (lens.noiseReductionModes.contains(CaptureRequest.NOISE_REDUCTION_MODE_FAST)) {
                         set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_FAST)
                     }
                     set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation)
-                    set(CaptureRequest.JPEG_QUALITY, currentSettings.jpegQuality.toByte())
+                    set(CaptureRequest.JPEG_QUALITY, 100.toByte())
                 }.build()
             }
             session.captureBurst(requests, null, handler)
@@ -1072,8 +1119,9 @@ class Camera2Controller(
         collectedJpegFrames.clear()
 
         val mode = pendingBurstMode
+        val wasMultiFramePhoto = pendingMultiFramePhoto
         val exif = pendingBurstMeta
-        val settingsSnapshot = currentSettings
+        val s = currentSettings
         val lensSnapshot = activeLens
         isCapturing.set(false)
 
@@ -1082,48 +1130,74 @@ class Camera2Controller(
             return
         }
 
-        val mirror = (lensSnapshot?.isFrontFacing == true) && settingsSnapshot.mirrorFrontCamera
-        val cropSquare = settingsSnapshot.aspectRatio == AspectRatioOption.RATIO_1_1
+        val mirror = (lensSnapshot?.isFrontFacing == true) && s.mirrorFrontCamera
+        val cropSquare = s.aspectRatio == AspectRatioOption.RATIO_1_1
+        val filterIntensity = s.filterIntensity / 100f
 
         processingExecutor.execute {
             try {
-                val finalBytes: ByteArray
+                // Step 1: Multi-frame merge (Noise elimination / Dynamic Range Fusion)
+                val baseMergedBytes: ByteArray
                 val suffix: String
-                val label: String
-
                 when {
                     mode == CameraMode.HDR_PLUS && frames.size >= 3 -> {
-                        postMain { listener.onProcessingStateChanged(true, "Fusing HDR+ Dynamic Range...") }
-                        finalBytes = HdrFusionProcessor.fuseJpegBrackets(
+                        postMain { listener.onProcessingStateChanged(true, "AI HDR+ Fusion...") }
+                        baseMergedBytes = HdrFusionProcessor.fuseJpegBrackets(
                             underBytes = frames[0],
                             midBytes = frames[1],
                             overBytes = frames[2],
-                            jpegQuality = settingsSnapshot.jpegQuality
+                            jpegQuality = 100
                         )
                         suffix = "_HDR"
-                        label = "HDR+ Saved"
                     }
                     mode == CameraMode.NIGHT && frames.size >= 2 -> {
-                        postMain { listener.onProcessingStateChanged(true, "Denoising Night Stack...") }
-                        finalBytes = NightStackProcessor.stackJpegBurst(
+                        postMain { listener.onProcessingStateChanged(true, "AI Night Denoising...") }
+                        baseMergedBytes = NightStackProcessor.stackJpegBurst(
                             frames = frames,
-                            jpegQuality = settingsSnapshot.jpegQuality
+                            jpegQuality = 100,
+                            shadowLiftStrength = 0.22f
                         )
                         suffix = "_NIGHT"
-                        label = "Night Photo Saved (${frames.size} frames)"
+                    }
+                    wasMultiFramePhoto && frames.size >= 2 -> {
+                        postMain { listener.onProcessingStateChanged(true, "AI Enhancing (${s.photoFilter.displayName})...") }
+                        baseMergedBytes = NightStackProcessor.stackJpegBurst(
+                            frames = frames,
+                            jpegQuality = 100,
+                            shadowLiftStrength = 0f
+                        )
+                        suffix = if (s.photoFilter != PhotoStyleFilter.ORIGINAL) "_${s.photoFilter.shortBadge.replace(" ", "")}" else "_AI"
                     }
                     else -> {
-                        finalBytes = frames.last()
+                        if (s.enableAiEngine || s.photoFilter != PhotoStyleFilter.ORIGINAL) {
+                            postMain { listener.onProcessingStateChanged(true, "Applying ${s.photoFilter.displayName}...") }
+                        }
+                        baseMergedBytes = frames.last()
                         suffix = if (mode == CameraMode.PRO) "_PRO" else ""
-                        label = "Photo Saved"
                     }
+                }
+
+                // Step 2: On-Device AI Engine + Selected iPhone Photographic Style Filter
+                val (finalBytes, detectedScene) = AiPhotoEngine.enhanceJpeg(
+                    jpegBytes = baseMergedBytes,
+                    enableAi = s.enableAiEngine,
+                    aiStrength = s.aiStrength,
+                    filter = s.photoFilter,
+                    filterIntensity = filterIntensity,
+                    jpegQuality = s.jpegQuality
+                )
+
+                val label = buildString {
+                    if (s.enableAiEngine) append("${detectedScene.badge} · ")
+                    append(s.photoFilter.displayName)
+                    append(" Saved")
                 }
 
                 val uri = MediaStoreSaver.saveJpeg(
                     context = context,
                     rawJpegBytes = finalBytes,
                     suffix = suffix,
-                    jpegQuality = settingsSnapshot.jpegQuality,
+                    jpegQuality = s.jpegQuality,
                     mirrorHorizontally = mirror,
                     cropSquare = cropSquare,
                     exifInfo = exif
@@ -1200,7 +1274,7 @@ class Camera2Controller(
             if (isRecording) return@post
             val device = cameraDevice ?: return@post
             val lens = activeLens ?: return@post
-            val previewSurface = surfaceHolder.surface
+            val previewSurface = previewSurfaceProvider()
             if (previewSurface == null || !previewSurface.isValid) return@post
 
             startVideoRecordingAttempt(device, lens, previewSurface, handler, tryHdr10 = shouldUseHdr10ForVideo())
@@ -1236,7 +1310,6 @@ class Camera2Controller(
 
         val videoSize = activeVideoSize
         val videoFps = activeVideoFpsRange.second.coerceAtLeast(30)
-        // Scale bitrate safely for lower resolutions so MediaTek encoder never rejects profile
         val rawBitrate = currentSettings.videoBitrate.bps
         val safeBitrate = when {
             videoSize.height <= 720 -> rawBitrate.coerceAtMost(20_000_000)
@@ -1244,10 +1317,10 @@ class Camera2Controller(
             else -> rawBitrate
         }
 
-        val hasAudioPermission = androidx.core.content.ContextCompat.checkSelfPermission(
+        val hasAudioPermission = ContextCompat.checkSelfPermission(
             context,
-            android.Manifest.permission.RECORD_AUDIO
-        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
 
         try {
             if (hasAudioPermission) {
@@ -1292,7 +1365,6 @@ class Camera2Controller(
             MediaStoreSaver.finalizeVideoTarget(context, target, succeeded = false)
             pendingVideoTarget = null
             if (tryHdr10) {
-                // Retry cleanly in 8-bit SDR
                 startVideoRecordingAttempt(device, lens, previewSurface, handler, tryHdr10 = false)
             } else {
                 postMain { listener.onError("Video encoder setup failed: ${e.message}") }
@@ -1303,10 +1375,7 @@ class Camera2Controller(
         mediaRecorder = recorder
         val recorderSurface = recorder.surface
 
-        try {
-            captureSession?.close()
-        } catch (_: Exception) {
-        }
+        try { captureSession?.close() } catch (_: Exception) {}
         captureSession = null
 
         val sessionCallback = object : CameraCaptureSession.StateCallback() {
@@ -1326,9 +1395,7 @@ class Camera2Controller(
                     isHdr10VideoActive = tryHdr10
                     recordingStartTimestampMs = System.currentTimeMillis()
 
-                    postMain {
-                        listener.onRecordingStateChanged(isRecording = true, isPaused = false)
-                    }
+                    postMain { listener.onRecordingStateChanged(isRecording = true, isPaused = false) }
                 } catch (e: Exception) {
                     stopVideoRecordingInternal(restartPreview = true)
                     postMain { listener.onError("Could not start recording: ${e.message}") }
@@ -1351,16 +1418,15 @@ class Camera2Controller(
 
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val configs = listOf(previewSurface, recorderSurface).map { s ->
-                    OutputConfiguration(s).apply {
-                        if (tryHdr10 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            dynamicRangeProfile = DynamicRangeProfiles.HLG10
-                        }
+                val previewCfg = OutputConfiguration(previewSurface)
+                val recordCfg = OutputConfiguration(recorderSurface).apply {
+                    if (tryHdr10 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        dynamicRangeProfile = DynamicRangeProfiles.HLG10
                     }
                 }
                 val cfg = SessionConfiguration(
                     SessionConfiguration.SESSION_REGULAR,
-                    configs,
+                    listOf(previewCfg, recordCfg),
                     { cmd -> handler.post(cmd) },
                     sessionCallback
                 )
@@ -1420,27 +1486,17 @@ class Camera2Controller(
         pendingVideoTarget = null
 
         var succeeded = false
-        try {
-            captureSession?.stopRepeating()
-        } catch (_: Exception) {
-        }
+        try { captureSession?.stopRepeating() } catch (_: Exception) {}
 
         if (rec != null) {
             try {
                 rec.stop()
                 succeeded = durationMs >= 450L
             } catch (_: RuntimeException) {
-                // MediaRecorder throws RuntimeException if stopped too quickly with 0 frames
                 succeeded = false
             } finally {
-                try {
-                    rec.reset()
-                } catch (_: Exception) {
-                }
-                try {
-                    rec.release()
-                } catch (_: Exception) {
-                }
+                try { rec.reset() } catch (_: Exception) {}
+                try { rec.release() } catch (_: Exception) {}
             }
         }
 
@@ -1462,7 +1518,7 @@ class Camera2Controller(
     }
 
     // ═══════════════════════════════════════════════════════════════
-    // PREVIEW CALLBACK & LIGHTWEIGHT LUMINANCE HISTOGRAM
+    // PREVIEW CALLBACK, LIVE AI SCENE DETECTOR & HISTOGRAM
     // ═══════════════════════════════════════════════════════════════
 
     private val previewCallback = object : CameraCaptureSession.CaptureCallback() {
@@ -1473,8 +1529,10 @@ class Camera2Controller(
         ) {
             val iso = result.get(TotalCaptureResult.SENSOR_SENSITIVITY)
             val exp = result.get(TotalCaptureResult.SENSOR_EXPOSURE_TIME)
+            val af = result.get(TotalCaptureResult.CONTROL_AF_STATE)
             if (iso != null) lastIso = iso
             if (exp != null) lastExposureTimeNs = exp
+            if (af != null) lastAfState = af
 
             val now = System.currentTimeMillis()
             if (now - lastStatsUpdateMs >= 250L) {
@@ -1484,18 +1542,17 @@ class Camera2Controller(
         }
     }
 
-    private fun processHistogramImage(image: Image) {
+    private fun processAnalyzerImage(image: Image) {
         try {
             val now = System.currentTimeMillis()
-            if (now - lastHistogramUpdateMs < 180L) return
-            lastHistogramUpdateMs = now
+            if (now - lastAnalyzerUpdateMs < 240L) return
+            lastAnalyzerUpdateMs = now
 
             val yPlane = image.planes[0].buffer
             val remaining = yPlane.remaining()
             val bins = IntArray(64)
             var samples = 0
             var idx = 0
-            // Stride by 8 bytes for ultra-fast < 0.2ms histogram computation
             while (idx < remaining) {
                 val luma = yPlane.get(idx).toInt() and 0xFF
                 bins[luma shr 2]++
@@ -1506,7 +1563,15 @@ class Camera2Controller(
 
             val maxBin = bins.maxOrNull()?.coerceAtLeast(1) ?: 1
             val normalized = FloatArray(64) { i -> bins[i].toFloat() / maxBin.toFloat() }
-            postMain { listener.onHistogramUpdated(normalized) }
+            val aiScene = AiPhotoEngine.classifyLiveHistogram(normalized)
+            postMain {
+                if (currentSettings.enableHistogram) {
+                    listener.onHistogramUpdated(normalized)
+                }
+                if (currentSettings.enableAiEngine) {
+                    listener.onAiSceneUpdated(aiScene)
+                }
+            }
         } catch (_: Exception) {
         } finally {
             image.close()
