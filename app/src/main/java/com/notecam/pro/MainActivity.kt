@@ -1,6 +1,7 @@
 package com.notecam.pro
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -47,6 +48,7 @@ import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.chip.Chip
 import com.google.android.material.chip.ChipGroup
 import com.google.android.material.materialswitch.MaterialSwitch
+import com.notecam.pro.camera.AebMode
 import com.notecam.pro.camera.AspectRatioOption
 import com.notecam.pro.camera.Camera2Controller
 import com.notecam.pro.camera.CameraCapabilityInspector
@@ -55,11 +57,13 @@ import com.notecam.pro.camera.CameraLensInfo
 import com.notecam.pro.camera.CameraMode
 import com.notecam.pro.camera.CameraSettings
 import com.notecam.pro.camera.CameraSettingsStore
+import com.notecam.pro.camera.CinemaFrameGuide
 import com.notecam.pro.camera.DeviceCameraProfile
 import com.notecam.pro.camera.Dims
 import com.notecam.pro.camera.FlashMode
 import com.notecam.pro.camera.GridType
 import com.notecam.pro.camera.LensRole
+import com.notecam.pro.camera.TimeLapseInterval
 import com.notecam.pro.camera.VideoBitrateOption
 import com.notecam.pro.camera.VideoCodecOption
 import com.notecam.pro.camera.VideoEncoderBridge
@@ -69,10 +73,16 @@ import com.notecam.pro.camera.WhiteBalanceOption
 import com.notecam.pro.databinding.ActivityMainBinding
 import com.notecam.pro.processing.AiEnhanceStrength
 import com.notecam.pro.processing.AiSceneType
+import com.notecam.pro.processing.CubeLut3D
+import com.notecam.pro.processing.CubeLutEngine
+import com.notecam.pro.processing.LongExpDuration
+import com.notecam.pro.processing.LongExpStyle
 import com.notecam.pro.processing.OpenCvPhotoEngine
 import com.notecam.pro.processing.PhotoStyleFilter
+import com.notecam.pro.processing.ProColorGrade
 import com.notecam.pro.processing.SharpnessProfile
 import com.notecam.pro.processing.SmoothnessLevel
+import com.notecam.pro.processing.WatermarkStyle
 import com.notecam.pro.ui.CameraGlPreviewView
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -84,6 +94,16 @@ import kotlin.math.roundToInt
 class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventListener {
 
     private enum class ProControl { ISO, SHUTTER, FOCUS, EV, WB }
+    private enum class StudioTab { STYLES, TUNE, LUTS }
+    private enum class StudioTuneParam(val label: String) {
+        EXPOSURE("Exp"),
+        CONTRAST("Con"),
+        HIGHLIGHTS("High"),
+        SHADOWS("Shad"),
+        SATURATION("Sat"),
+        WARMTH("Warm"),
+        TINT("Tint")
+    }
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var settingsStore: CameraSettingsStore
@@ -109,6 +129,13 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
     private var liveAiScene: AiSceneType = AiSceneType.BALANCED
     private var isFilterDrawerOpen: Boolean = true
 
+    // Studio Drawer state (Styles / Pro Tune / 3D LUTs)
+    private var activeStudioTab: StudioTab = StudioTab.STYLES
+    private var activeTuneParam: StudioTuneParam = StudioTuneParam.EXPOSURE
+    private var resolvedActiveLut: CubeLut3D? = null
+    private var liveTimeLapseFrames: Int = 0
+    private var isLongExpRunning: Boolean = false
+
     // Pro controls state
     private var activeProControl: ProControl = ProControl.ISO
     private var isUpdatingSliderProgrammatically = false
@@ -129,8 +156,18 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
             val totalSec = (elapsedMs / 1000L).toInt()
             val mins = totalSec / 60
             val secs = totalSec % 60
-            val prefix = if (ctrl.isRecordingPaused) "PAUSED" else "● REC"
-            binding.statusPill.text = String.format(Locale.US, "%s  %02d:%02d", prefix, mins, secs)
+            if (settings.mode == CameraMode.TIMELAPSE) {
+                val outSec = liveTimeLapseFrames / 30
+                val prefix = if (ctrl.isRecordingPaused) "PAUSED" else "● TL"
+                binding.statusPill.text = String.format(
+                    Locale.US,
+                    "%s %02d:%02d · %dF (%ds OUT)",
+                    prefix, mins, secs, liveTimeLapseFrames, outSec
+                )
+            } else {
+                val prefix = if (ctrl.isRecordingPaused) "PAUSED" else "● REC"
+                binding.statusPill.text = String.format(Locale.US, "%s  %02d:%02d", prefix, mins, secs)
+            }
             mainHandler.postDelayed(this, 250L)
         }
     }
@@ -166,6 +203,36 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         }
     }
 
+    private val importLutLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        thumbExecutor.execute {
+            val loaded = try {
+                contentResolver.openInputStream(uri)?.use { stream ->
+                    val name = uri.lastPathSegment?.substringAfterLast('/') ?: "custom.cube"
+                    CubeLutEngine.importCustomCubeLut(this, name, stream)
+                }
+            } catch (_: Exception) {
+                null
+            }
+            mainHandler.post {
+                if (loaded != null) {
+                    resolvedActiveLut = loaded
+                    settings = settings.copy(activeLutId = loaded.id)
+                    settingsStore.save(settings)
+                    buildStudioLutPills()
+                    applyActivePreviewFilterAndOverlays()
+                    controller?.updateSettings(settings, requiresSessionRebuild = false)
+                    updateStatusPillText()
+                    showFeedback("Imported 3D LUT: ${loaded.title}")
+                } else {
+                    showFeedback("Invalid .cube 3D LUT file")
+                }
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         configureEdgeToEdge()
@@ -176,8 +243,15 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         settingsStore = CameraSettingsStore(this)
         settings = settingsStore.load()
 
-        // Warm up native OpenCV 4.10.0 ARM64 NEON engine asynchronously for instant first capture
-        thumbExecutor.execute { OpenCvPhotoEngine.isAvailable() }
+        // Warm up native OpenCV 4.10.0 ARM64 NEON engine & active 3D LUT asynchronously
+        thumbExecutor.execute {
+            OpenCvPhotoEngine.isAvailable()
+            val lut = CubeLutEngine.resolveLutById(this, settings.activeLutId)
+            if (lut != null) {
+                resolvedActiveLut = lut
+                mainHandler.post { applyActivePreviewFilterAndOverlays() }
+            }
+        }
 
         applyWindowInsets()
         setupSoundAndSensors()
@@ -185,6 +259,11 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         setupTouchGestures()
         setupUiControls()
         buildFilterPills()
+        buildStudioTunePills()
+        buildStudioLutPills()
+        buildTimeLapseChips()
+        buildLongExpChips()
+        selectStudioTab(StudioTab.STYLES)
         syncAllUiState()
 
         if (hasCameraPermission()) {
@@ -310,14 +389,18 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
                     videoWidth: Int,
                     videoHeight: Int,
                     sensorOrientation: Int,
-                    flipHorizontal: Boolean
+                    flipHorizontal: Boolean,
+                    timeLapseIntervalMs: Long,
+                    onTimeLapseFrameEncoded: ((Int) -> Unit)?
                 ): Boolean {
                     return binding.glPreviewView.startVideoEncoder(
                         recorderSurface = recorderSurface,
                         videoWidth = videoWidth,
                         videoHeight = videoHeight,
                         sensorOrientation = sensorOrientation,
-                        flipHorizontal = flipHorizontal
+                        flipHorizontal = flipHorizontal,
+                        timeLapseIntervalMs = timeLapseIntervalMs,
+                        onTimeLapseFrameEncoded = onTimeLapseFrameEncoded
                     )
                 }
 
@@ -349,14 +432,17 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
     private fun openActiveLens(resetZoom: Boolean) {
         val lens = currentLens ?: return
         if (activePreviewSurface?.isValid != true) return
-        binding.glPreviewView.setTargetAspectRatio(settings.aspectRatio, settings.mode == CameraMode.VIDEO)
+        val isVideoLike = settings.mode == CameraMode.VIDEO || settings.mode == CameraMode.TIMELAPSE
+        binding.glPreviewView.setTargetAspectRatio(settings.aspectRatio, isVideoLike)
         controller?.openCamera(lens, settings, resetZoom = resetZoom)
     }
 
     private fun setupGlViewfinder() {
+        val isVideoLike = settings.mode == CameraMode.VIDEO || settings.mode == CameraMode.TIMELAPSE
         binding.glPreviewView.setFilter(settings.photoFilter, settings.filterIntensity / 100f)
         binding.glPreviewView.setSmoothness(settings.smoothnessLevel)
-        binding.glPreviewView.setTargetAspectRatio(settings.aspectRatio, settings.mode == CameraMode.VIDEO)
+        binding.glPreviewView.setProColorGrade(settings.effectiveColorGrade())
+        binding.glPreviewView.setTargetAspectRatio(settings.aspectRatio, isVideoLike)
         binding.glPreviewView.surfaceListener = object : CameraGlPreviewView.PreviewSurfaceListener {
             override fun onPreviewSurfaceAvailable(surface: Surface) {
                 activePreviewSurface = surface
@@ -372,6 +458,7 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         }
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     private fun setupTouchGestures() {
         scaleDetector = ScaleGestureDetector(
             this,
@@ -386,7 +473,6 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
                 override fun onScale(detector: ScaleGestureDetector): Boolean {
                     val ctrl = controller ?: return false
                     val lens = currentLens ?: return false
-                    // Clamp incremental scale factor to avoid wild spikes on noisy touch frames
                     val safeFactor = detector.scaleFactor.coerceIn(0.85f, 1.18f)
                     val newZoom = (ctrl.getCurrentZoom() * safeFactor)
                         .coerceIn(lens.minZoom, lens.maxZoom)
@@ -403,13 +489,23 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
                 override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
                     val lens = currentLens ?: return false
                     val ctrl = controller ?: return false
+                    val vw = binding.overlayView.width
+                    val vh = binding.overlayView.height
                     ctrl.tapToFocus(
                         touchX = e.x,
                         touchY = e.y,
-                        viewWidth = binding.overlayView.width,
-                        viewHeight = binding.overlayView.height,
+                        viewWidth = vw,
+                        viewHeight = vh,
                         lockAfterFocus = false
                     )
+                    if (settings.mode == CameraMode.PORTRAIT && vw > 0 && vh > 0) {
+                        binding.glPreviewView.setPortraitPreview(
+                            enabled = true,
+                            fNumber = settings.portraitAperture,
+                            focusX = e.x / vw.toFloat(),
+                            focusY = e.y / vh.toFloat()
+                        )
+                    }
                     val evFrac = evToFraction(settings.exposureCompensation, lens)
                     binding.overlayView.showFocusReticle(e.x, e.y, locked = false, evFraction = evFrac)
                     return true
@@ -444,7 +540,6 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
 
             if (!wasMultiTouchInGesture && !scaleDetector.isInProgress) {
                 gestureDetector.onTouchEvent(event)
-                // Just like iPhone Camera: vertical EV drag ONLY works while focus reticle is active!
                 if (binding.overlayView.isFocusReticleVisible()) {
                     handleEvVerticalDrag(event)
                 }
@@ -545,7 +640,7 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
 
         binding.btnRatioOrQuality.setOnClickListener {
             if (controller?.isRecording == true) return@setOnClickListener
-            if (settings.mode == CameraMode.VIDEO) {
+            if (settings.mode == CameraMode.VIDEO || settings.mode == CameraMode.TIMELAPSE) {
                 val lens = currentLens
                 val nextRes = when (settings.videoResolution) {
                     VideoResolutionOption.UHD_4K -> VideoResolutionOption.FHD_1080P
@@ -602,11 +697,15 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         }
 
         binding.btnSettings.setOnClickListener {
-            if (controller?.isRecording == true) return@setOnClickListener
+            if (controller?.isRecording == true || isLongExpRunning) return@setOnClickListener
             openSettingsSheet()
         }
 
-        // Filter Intensity Slider (updates GPU preview live at 60fps!)
+        // 3-Tab Studio Drawer Switcher (STYLES / PRO TUNE / 3D LUTS)
+        binding.tabStudioStyles.setOnClickListener { selectStudioTab(StudioTab.STYLES) }
+        binding.tabStudioTune.setOnClickListener { selectStudioTab(StudioTab.TUNE) }
+        binding.tabStudioLuts.setOnClickListener { selectStudioTab(StudioTab.LUTS) }
+
         binding.filterIntensitySeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (!fromUser) return
@@ -615,19 +714,77 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
                 binding.glPreviewView.setFilter(settings.photoFilter, progress / 100f)
                 controller?.updateSettings(settings, requiresSessionRebuild = false)
             }
-
             override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
-
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {
-                settingsStore.save(settings)
-            }
+            override fun onStopTrackingTouch(seekBar: SeekBar?) { settingsStore.save(settings) }
         })
 
-        // Mode Strip
+        binding.btnStudioTuneReset.setOnClickListener {
+            settings = settings.copy(proColorGrade = ProColorGrade.NEUTRAL)
+            settingsStore.save(settings)
+            syncStudioTuneSlider()
+            applyActivePreviewFilterAndOverlays()
+            controller?.updateSettings(settings, requiresSessionRebuild = false)
+            showFeedback("Pro Color Studio Reset")
+        }
+
+        binding.studioTuneSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (!fromUser || isUpdatingSliderProgrammatically) return
+                val centered = (progress - 50) / 50f
+                val g = settings.proColorGrade
+                val updated = when (activeTuneParam) {
+                    StudioTuneParam.EXPOSURE -> g.copy(exposure = centered * 1.0f)
+                    StudioTuneParam.CONTRAST -> g.copy(contrast = centered * 0.40f)
+                    StudioTuneParam.HIGHLIGHTS -> g.copy(highlights = centered * 0.50f)
+                    StudioTuneParam.SHADOWS -> g.copy(shadows = centered * 0.50f)
+                    StudioTuneParam.SATURATION -> g.copy(saturation = centered * 0.50f)
+                    StudioTuneParam.WARMTH -> g.copy(warmth = centered * 0.50f)
+                    StudioTuneParam.TINT -> g.copy(tint = centered * 0.50f)
+                }
+                settings = settings.copy(proColorGrade = updated)
+                syncStudioTuneValueLabel()
+                applyActivePreviewFilterAndOverlays()
+                controller?.updateSettings(settings, requiresSessionRebuild = false)
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+            override fun onStopTrackingTouch(seekBar: SeekBar?) { settingsStore.save(settings) }
+        })
+
+        binding.studioLutSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (!fromUser) return
+                settings = settings.copy(lutIntensity = progress)
+                binding.txtStudioLutVal.text = "$progress%"
+                applyActivePreviewFilterAndOverlays()
+                controller?.updateSettings(settings, requiresSessionRebuild = false)
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+            override fun onStopTrackingTouch(seekBar: SeekBar?) { settingsStore.save(settings) }
+        })
+
+        // Contextual Portrait Aperture Slider (f/1.4 – f/8.0)
+        binding.portraitApertureSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (!fromUser) return
+                val fStop = (1.4f + progress * 0.1f).coerceIn(1.4f, 8.0f)
+                settings = settings.copy(portraitAperture = fStop)
+                binding.txtPortraitApertureVal.text = String.format(Locale.US, "f/%.1f", fStop)
+                binding.glPreviewView.setPortraitPreview(true, fStop)
+                controller?.updateSettings(settings, requiresSessionRebuild = false)
+                updateStatusPillText()
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) = Unit
+            override fun onStopTrackingTouch(sb: SeekBar?) { settingsStore.save(settings) }
+        })
+
+        // 8-Mode Studio Strip
         binding.modeNight.setOnClickListener { selectCameraMode(CameraMode.NIGHT) }
         binding.modeHdr.setOnClickListener { selectCameraMode(CameraMode.HDR_PLUS) }
+        binding.modePortrait.setOnClickListener { selectCameraMode(CameraMode.PORTRAIT) }
         binding.modePhoto.setOnClickListener { selectCameraMode(CameraMode.PHOTO) }
         binding.modeVideo.setOnClickListener { selectCameraMode(CameraMode.VIDEO) }
+        binding.modeTimeLapse.setOnClickListener { selectCameraMode(CameraMode.TIMELAPSE) }
+        binding.modeLongExp.setOnClickListener { selectCameraMode(CameraMode.LONG_EXP) }
         binding.modePro.setOnClickListener { selectCameraMode(CameraMode.PRO) }
 
         // Shutter Deck
@@ -636,16 +793,52 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         binding.btnFlipCamera.setOnClickListener { flipFrontRearCamera() }
         binding.galleryContainer.setOnClickListener { openLastSavedMedia() }
 
-        // Pro Controls
+        // Pro Controls (+ AEB & Manual Kelvin WB)
         binding.proChipIso.setOnClickListener { selectProControl(ProControl.ISO) }
         binding.proChipShutter.setOnClickListener { selectProControl(ProControl.SHUTTER) }
         binding.proChipFocus.setOnClickListener { selectProControl(ProControl.FOCUS) }
         binding.proChipEv.setOnClickListener { selectProControl(ProControl.EV) }
         binding.proChipWb.setOnClickListener { selectProControl(ProControl.WB) }
+        binding.proChipAeb.setOnClickListener {
+            val nextAeb = when (settings.aebMode) {
+                AebMode.OFF -> AebMode.AEB_3
+                AebMode.AEB_3 -> AebMode.AEB_5
+                AebMode.AEB_5 -> AebMode.OFF
+            }
+            settings = settings.copy(aebMode = nextAeb)
+            settingsStore.save(settings)
+            controller?.updateSettings(settings, requiresSessionRebuild = false)
+            updateProChipLabels()
+            updateStatusPillText()
+            showFeedback(if (nextAeb == AebMode.OFF) "AEB Bracketing OFF" else "AEB Bracketing: ${nextAeb.label}")
+        }
 
         binding.btnProAutoReset.setOnClickListener { resetActiveProControl() }
         setupProSeekBar()
         setupProWhiteBalanceRow()
+        setupProKelvinSlider()
+    }
+
+    private fun selectStudioTab(tab: StudioTab) {
+        activeStudioTab = tab
+        binding.studioStylesContent.visibility = if (tab == StudioTab.STYLES) View.VISIBLE else View.GONE
+        binding.studioTuneContent.visibility = if (tab == StudioTab.TUNE) View.VISIBLE else View.GONE
+        binding.studioLutsContent.visibility = if (tab == StudioTab.LUTS) View.VISIBLE else View.GONE
+        styleStudioTab(binding.tabStudioStyles, tab == StudioTab.STYLES)
+        styleStudioTab(binding.tabStudioTune, tab == StudioTab.TUNE)
+        styleStudioTab(binding.tabStudioLuts, tab == StudioTab.LUTS)
+        if (tab == StudioTab.TUNE) syncStudioTuneSlider()
+        if (tab == StudioTab.LUTS) buildStudioLutPills()
+    }
+
+    private fun styleStudioTab(tv: TextView, selected: Boolean) {
+        if (selected) {
+            tv.setBackgroundResource(R.drawable.bg_pill_amber)
+            tv.setTextColor(ContextCompat.getColor(this, R.color.amber_accent))
+        } else {
+            tv.background = null
+            tv.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+        }
     }
 
     private fun buildFilterPills() {
@@ -673,18 +866,226 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
                 compoundDrawablePadding = dotGap
                 setCompoundDrawablesRelative(swatchDot, null, null, null)
                 tag = style
+                setOnClickListener { selectPhotoFilter(style) }
+            }
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = 4; marginEnd = 4 }
+            row.addView(tv, lp)
+        }
+    }
+
+    private fun buildStudioTunePills() {
+        val row = binding.studioTunePillRow
+        row.removeAllViews()
+        val d = resources.displayMetrics.density
+        StudioTuneParam.entries.forEach { param ->
+            val tv = TextView(this).apply {
+                text = param.label
+                textSize = 10.5f
+                gravity = Gravity.CENTER
+                setPadding((10 * d).roundToInt(), (4 * d).roundToInt(), (10 * d).roundToInt(), (4 * d).roundToInt())
+                tag = param
                 setOnClickListener {
-                    selectPhotoFilter(style)
+                    activeTuneParam = param
+                    syncStudioTunePills()
+                    syncStudioTuneSlider()
                 }
             }
             val lp = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                marginStart = 4
-                marginEnd = 4
-            }
+            ).apply { marginStart = 4; marginEnd = 4 }
             row.addView(tv, lp)
+        }
+        syncStudioTunePills()
+    }
+
+    private fun syncStudioTunePills() {
+        for (i in 0 until binding.studioTunePillRow.childCount) {
+            val tv = binding.studioTunePillRow.getChildAt(i) as? TextView ?: continue
+            styleZoomPill(tv, tv.tag == activeTuneParam)
+        }
+    }
+
+    private fun syncStudioTuneSlider() {
+        isUpdatingSliderProgrammatically = true
+        val g = settings.proColorGrade
+        val progress = when (activeTuneParam) {
+            StudioTuneParam.EXPOSURE -> (50 + (g.exposure / 1.0f) * 50f).roundToInt()
+            StudioTuneParam.CONTRAST -> (50 + (g.contrast / 0.40f) * 50f).roundToInt()
+            StudioTuneParam.HIGHLIGHTS -> (50 + (g.highlights / 0.50f) * 50f).roundToInt()
+            StudioTuneParam.SHADOWS -> (50 + (g.shadows / 0.50f) * 50f).roundToInt()
+            StudioTuneParam.SATURATION -> (50 + (g.saturation / 0.50f) * 50f).roundToInt()
+            StudioTuneParam.WARMTH -> (50 + (g.warmth / 0.50f) * 50f).roundToInt()
+            StudioTuneParam.TINT -> (50 + (g.tint / 0.50f) * 50f).roundToInt()
+        }.coerceIn(0, 100)
+        binding.studioTuneSeekBar.progress = progress
+        syncStudioTuneValueLabel()
+        isUpdatingSliderProgrammatically = false
+    }
+
+    private fun syncStudioTuneValueLabel() {
+        val g = settings.proColorGrade
+        binding.txtStudioTuneVal.text = when (activeTuneParam) {
+            StudioTuneParam.EXPOSURE -> String.format(Locale.US, "%+.1f", g.exposure)
+            StudioTuneParam.CONTRAST -> String.format(Locale.US, "%+d", (g.contrast * 100).roundToInt())
+            StudioTuneParam.HIGHLIGHTS -> String.format(Locale.US, "%+d", (g.highlights * 100).roundToInt())
+            StudioTuneParam.SHADOWS -> String.format(Locale.US, "%+d", (g.shadows * 100).roundToInt())
+            StudioTuneParam.SATURATION -> String.format(Locale.US, "%+d", (g.saturation * 100).roundToInt())
+            StudioTuneParam.WARMTH -> String.format(Locale.US, "%+d", (g.warmth * 100).roundToInt())
+            StudioTuneParam.TINT -> String.format(Locale.US, "%+d", (g.tint * 100).roundToInt())
+        }
+    }
+
+    private fun buildStudioLutPills() {
+        val row = binding.studioLutPillRow
+        row.removeAllViews()
+        val d = resources.displayMetrics.density
+
+        fun addLutPill(label: String, selected: Boolean, onClick: () -> Unit) {
+            val tv = TextView(this).apply {
+                text = label
+                textSize = 10.5f
+                gravity = Gravity.CENTER
+                setPadding((10 * d).roundToInt(), (4 * d).roundToInt(), (10 * d).roundToInt(), (4 * d).roundToInt())
+                styleZoomPill(this, selected)
+                setOnClickListener { onClick() }
+            }
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = 4; marginEnd = 4 }
+            row.addView(tv, lp)
+        }
+
+        addLutPill("+ .cube", false) {
+            importLutLauncher.launch(arrayOf("*/*"))
+        }
+        addLutPill("Off", settings.activeLutId == CubeLutEngine.LUT_NONE_ID) {
+            resolvedActiveLut = null
+            settings = settings.copy(activeLutId = CubeLutEngine.LUT_NONE_ID)
+            settingsStore.save(settings)
+            buildStudioLutPills()
+            applyActivePreviewFilterAndOverlays()
+            controller?.updateSettings(settings, requiresSessionRebuild = false)
+            updateStatusPillText()
+            showFeedback("3D LUT Off")
+        }
+        CubeLutEngine.listAvailableLuts(this).forEach { lut ->
+            addLutPill(lut.title, settings.activeLutId == lut.id) {
+                resolvedActiveLut = lut
+                settings = settings.copy(activeLutId = lut.id)
+                settingsStore.save(settings)
+                buildStudioLutPills()
+                applyActivePreviewFilterAndOverlays()
+                controller?.updateSettings(settings, requiresSessionRebuild = false)
+                updateStatusPillText()
+                showFeedback("3D LUT: ${lut.title}")
+            }
+        }
+        val showLutMix = settings.activeLutId != CubeLutEngine.LUT_NONE_ID
+        binding.studioLutIntensityRow.visibility = if (showLutMix) View.VISIBLE else View.GONE
+        binding.studioLutSeekBar.progress = settings.lutIntensity
+        binding.txtStudioLutVal.text = "${settings.lutIntensity}%"
+    }
+
+    private fun buildTimeLapseChips() {
+        val row = binding.timeLapseChipRow
+        row.removeAllViews()
+        val d = resources.displayMetrics.density
+        TimeLapseInterval.entries.forEach { interval ->
+            val tv = TextView(this).apply {
+                text = interval.label
+                textSize = 10.5f
+                gravity = Gravity.CENTER
+                setPadding((10 * d).roundToInt(), (4 * d).roundToInt(), (10 * d).roundToInt(), (4 * d).roundToInt())
+                tag = interval
+                setOnClickListener {
+                    settings = settings.copy(timeLapseInterval = interval)
+                    settingsStore.save(settings)
+                    syncContextualModePanels()
+                    controller?.updateSettings(settings, requiresSessionRebuild = false)
+                    updateStatusPillText()
+                    showFeedback("Time-Lapse: ${interval.label}")
+                }
+            }
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = 4; marginEnd = 4 }
+            row.addView(tv, lp)
+        }
+    }
+
+    private fun buildLongExpChips() {
+        val row = binding.longExpChipRow
+        row.removeAllViews()
+        val d = resources.displayMetrics.density
+        LongExpStyle.entries.forEach { st ->
+            val tv = TextView(this).apply {
+                text = st.label
+                textSize = 10.5f
+                gravity = Gravity.CENTER
+                setPadding((10 * d).roundToInt(), (4 * d).roundToInt(), (10 * d).roundToInt(), (4 * d).roundToInt())
+                tag = st
+                setOnClickListener {
+                    settings = settings.copy(longExpStyle = st)
+                    settingsStore.save(settings)
+                    syncContextualModePanels()
+                    controller?.updateSettings(settings, requiresSessionRebuild = false)
+                    updateStatusPillText()
+                }
+            }
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = 4; marginEnd = 4 }
+            row.addView(tv, lp)
+        }
+        LongExpDuration.entries.forEach { dur ->
+            val tv = TextView(this).apply {
+                text = dur.label
+                textSize = 10.5f
+                gravity = Gravity.CENTER
+                setPadding((10 * d).roundToInt(), (4 * d).roundToInt(), (10 * d).roundToInt(), (4 * d).roundToInt())
+                tag = dur
+                setOnClickListener {
+                    settings = settings.copy(longExpDuration = dur)
+                    settingsStore.save(settings)
+                    syncContextualModePanels()
+                    controller?.updateSettings(settings, requiresSessionRebuild = false)
+                    updateStatusPillText()
+                }
+            }
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = 4; marginEnd = 4 }
+            row.addView(tv, lp)
+        }
+    }
+
+    private fun syncContextualModePanels() {
+        val isRecordingOrLongExp = controller?.isRecording == true || isLongExpRunning
+        binding.portraitPanel.visibility = if (!isRecordingOrLongExp && settings.mode == CameraMode.PORTRAIT) View.VISIBLE else View.GONE
+        binding.timeLapsePanel.visibility = if (!isRecordingOrLongExp && settings.mode == CameraMode.TIMELAPSE) View.VISIBLE else View.GONE
+        binding.longExpPanel.visibility = if (!isRecordingOrLongExp && settings.mode == CameraMode.LONG_EXP) View.VISIBLE else View.GONE
+
+        if (settings.mode == CameraMode.PORTRAIT) {
+            val prog = ((settings.portraitAperture - 1.4f) * 10f).roundToInt().coerceIn(0, 66)
+            binding.portraitApertureSeekBar.progress = prog
+            binding.txtPortraitApertureVal.text = String.format(Locale.US, "f/%.1f", settings.portraitAperture)
+        }
+        for (i in 0 until binding.timeLapseChipRow.childCount) {
+            val tv = binding.timeLapseChipRow.getChildAt(i) as? TextView ?: continue
+            styleZoomPill(tv, tv.tag == settings.timeLapseInterval)
+        }
+        for (i in 0 until binding.longExpChipRow.childCount) {
+            val tv = binding.longExpChipRow.getChildAt(i) as? TextView ?: continue
+            val isSelected = tv.tag == settings.longExpStyle || tv.tag == settings.longExpDuration
+            styleZoomPill(tv, isSelected)
         }
     }
 
@@ -694,14 +1095,28 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         if (videoUsesDirectRaw) {
             binding.glPreviewView.setFilter(PhotoStyleFilter.ORIGINAL, 0f)
             binding.glPreviewView.setSmoothness(SmoothnessLevel.OFF)
+            binding.glPreviewView.setProColorGrade(ProColorGrade.NEUTRAL)
+            binding.glPreviewView.setCubeLut(null, 0f)
         } else {
             binding.glPreviewView.setFilter(settings.photoFilter, settings.filterIntensity / 100f)
             binding.glPreviewView.setSmoothness(settings.smoothnessLevel)
+            binding.glPreviewView.setProColorGrade(settings.effectiveColorGrade())
+            binding.glPreviewView.setCubeLut(resolvedActiveLut, settings.lutIntensity / 100f)
         }
+        binding.glPreviewView.setPortraitPreview(
+            enabled = settings.mode == CameraMode.PORTRAIT,
+            fNumber = settings.portraitAperture
+        )
         val showPeaking = settings.mode == CameraMode.PRO &&
             (settings.enableFocusPeaking || settings.manualFocusDistance != null)
-        val showZebra = settings.enableZebraStripes
-        binding.glPreviewView.setProOverlays(focusPeaking = showPeaking, zebraStripes = showZebra)
+        binding.glPreviewView.setProOverlays(
+            focusPeaking = showPeaking,
+            zebraStripes = settings.enableZebraStripes,
+            falseColor = settings.enableFalseColor
+        )
+        binding.overlayView.showFalseColorLegend = settings.enableFalseColor
+        binding.overlayView.cinemaFrameGuide = settings.cinemaFrameGuide
+        binding.overlayView.showAudioMeter = settings.enableAudioMeter && settings.mode == CameraMode.VIDEO
     }
 
     private fun selectPhotoFilter(style: PhotoStyleFilter) {
@@ -720,6 +1135,7 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         val videoDirectRaw = settings.mode == CameraMode.VIDEO &&
             (!settings.enableCinemaGpuVideo || (settings.enableHdr10Video && currentLens?.supportsHdr10Video == true))
         val hideForOtherPanels = controller?.isRecording == true ||
+            isLongExpRunning ||
             settings.mode == CameraMode.PRO ||
             videoDirectRaw
         binding.filterDrawer.visibility = if (isFilterDrawerOpen && !hideForOtherPanels) View.VISIBLE else View.GONE
@@ -731,15 +1147,14 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
 
         for (i in 0 until binding.filterPillRow.childCount) {
             val tv = binding.filterPillRow.getChildAt(i) as? TextView ?: continue
-            val isSelected = tv.tag == settings.photoFilter
-            styleZoomPill(tv, isSelected)
+            styleZoomPill(tv, tv.tag == settings.photoFilter)
         }
     }
 
     private fun selectCameraMode(mode: CameraMode) {
-        if (controller?.isRecording == true || settings.mode == mode) return
-        val prevWasVideo = settings.mode == CameraMode.VIDEO
-        val nowIsVideo = mode == CameraMode.VIDEO
+        if (controller?.isRecording == true || isLongExpRunning || settings.mode == mode) return
+        val prevWasVideo = settings.mode == CameraMode.VIDEO || settings.mode == CameraMode.TIMELAPSE
+        val nowIsVideo = mode == CameraMode.VIDEO || mode == CameraMode.TIMELAPSE
         val prevWasPhotoOrPro = settings.mode == CameraMode.PHOTO || settings.mode == CameraMode.PRO
         val nowIsPhotoOrPro = mode == CameraMode.PHOTO || mode == CameraMode.PRO
 
@@ -759,7 +1174,10 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         val hint = when (mode) {
             CameraMode.HDR_PLUS -> "HDR+: OpenCV Align + Mertens Fusion · ${settings.photoFilter.displayName}"
             CameraMode.NIGHT -> "Night: OpenCV 4-Frame Silky Denoise · ${settings.sharpnessProfile.label}"
-            CameraMode.PRO -> "Pro: Manual ISO, Shutter, Focus Peaking, EV & WB"
+            CameraMode.PORTRAIT -> String.format(Locale.US, "AI Portrait Bokeh (f/%.1f) — tap subject to focus", settings.portraitAperture)
+            CameraMode.TIMELAPSE -> "Time-Lapse: ${settings.timeLapseInterval.label} · 30fps Cinema MP4"
+            CameraMode.LONG_EXP -> "Long Exposure: ${settings.longExpStyle.label} (${settings.longExpDuration.label}) — hold steady!"
+            CameraMode.PRO -> "Pro: Manual ISO, Shutter, MF, Kelvin WB & AEB Bracketing"
             CameraMode.VIDEO -> if (settings.enableCinemaGpuVideo) {
                 "Cinema Video: Zero-Stretch GPU · ${settings.photoFilter.displayName} · ${settings.smoothnessLevel.shortBadge}"
             } else {
@@ -785,7 +1203,7 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
             binding.shutterInner.animate().scaleX(1f).scaleY(1f).setDuration(110L).start()
         }.start()
 
-        if (settings.mode == CameraMode.VIDEO) {
+        if (settings.mode == CameraMode.VIDEO || settings.mode == CameraMode.TIMELAPSE) {
             if (ctrl.isRecording) {
                 if (settings.enableShutterSound) {
                     try { mediaActionSound?.play(MediaActionSound.STOP_VIDEO_RECORDING) } catch (_: Exception) {}
@@ -795,8 +1213,14 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
                 if (settings.enableShutterSound) {
                     try { mediaActionSound?.play(MediaActionSound.START_VIDEO_RECORDING) } catch (_: Exception) {}
                 }
+                liveTimeLapseFrames = 0
                 ctrl.startVideoRecording()
             }
+            return
+        }
+
+        if (settings.mode == CameraMode.LONG_EXP && ctrl.isLongExposureActive) {
+            ctrl.stopLongExposureEarly()
             return
         }
 
@@ -827,7 +1251,7 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
     }
 
     private fun flipFrontRearCamera() {
-        if (controller?.isRecording == true) return
+        if (controller?.isRecording == true || isLongExpRunning) return
         val profile = cameraProfile ?: return
         val nextLens = if (isFrontActive) profile.primaryBackLens else profile.frontLens
         if (nextLens == null) {
@@ -885,8 +1309,8 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
             tag = Pair(lensId, zoomValue)
             styleZoomPill(this, isSelected)
             setOnClickListener {
-                if (controller?.isRecording == true && lensId != currentLens?.cameraId) {
-                    showFeedback("Finish recording to switch physical lens")
+                if ((controller?.isRecording == true || isLongExpRunning) && lensId != currentLens?.cameraId) {
+                    showFeedback("Finish capture to switch physical lens")
                     return@setOnClickListener
                 }
                 val profile = cameraProfile ?: return@setOnClickListener
@@ -942,7 +1366,7 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
     }
 
     // ═══════════════════════════════════════════════════════════════
-    // PRO MANUAL CONTROLS (ISO / SHUTTER / FOCUS / EV / WB)
+    // PRO MANUAL CONTROLS (ISO / SHUTTER / FOCUS / EV / WB+KELVIN / AEB)
     // ═══════════════════════════════════════════════════════════════
 
     private fun selectProControl(control: ProControl) {
@@ -950,7 +1374,7 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         val lens = currentLens
         val isWb = control == ProControl.WB
         binding.proSliderRow.visibility = if (isWb) View.GONE else View.VISIBLE
-        binding.proWbRow.visibility = if (isWb) View.VISIBLE else View.GONE
+        binding.proWbContainer.visibility = if (isWb) View.VISIBLE else View.GONE
 
         if (!isWb && lens != null) {
             if ((control == ProControl.ISO || control == ProControl.SHUTTER) && !lens.supportsManualSensor) {
@@ -1023,12 +1447,13 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         WhiteBalanceOption.entries.forEach { wb ->
             val tv = TextView(this).apply {
                 text = wb.label
-                textSize = 11f
+                textSize = 10.5f
                 gravity = Gravity.CENTER
-                setPadding(18, 12, 18, 12)
+                setPadding(14, 10, 14, 10)
                 tag = wb
                 setOnClickListener {
-                    settings = settings.copy(whiteBalance = wb)
+                    settings = settings.copy(whiteBalance = wb, manualKelvinWb = null)
+                    applyActivePreviewFilterAndOverlays()
                     controller?.updateSettings(settings, requiresSessionRebuild = false)
                     syncProControlsUi()
                 }
@@ -1038,13 +1463,29 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         }
     }
 
+    private fun setupProKelvinSlider() {
+        binding.proKelvinSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (!fromUser || isUpdatingSliderProgrammatically) return
+                val kelvin = (2500 + progress * 100).coerceIn(2500, 8500)
+                settings = settings.copy(manualKelvinWb = kelvin)
+                binding.txtProKelvinVal.text = "${kelvin}K"
+                updateProChipLabels()
+                applyActivePreviewFilterAndOverlays()
+                controller?.updateSettings(settings, requiresSessionRebuild = false)
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) = Unit
+            override fun onStopTrackingTouch(sb: SeekBar?) = Unit
+        })
+    }
+
     private fun resetActiveProControl() {
         settings = when (activeProControl) {
             ProControl.ISO -> settings.copy(manualIso = null)
             ProControl.SHUTTER -> settings.copy(manualExposureNs = null)
             ProControl.FOCUS -> settings.copy(manualFocusDistance = null)
             ProControl.EV -> settings.copy(exposureCompensation = 0)
-            ProControl.WB -> settings.copy(whiteBalance = WhiteBalanceOption.AUTO)
+            ProControl.WB -> settings.copy(whiteBalance = WhiteBalanceOption.AUTO, manualKelvinWb = null)
         }
         controller?.updateSettings(settings, requiresSessionRebuild = false)
         syncProControlsUi()
@@ -1075,6 +1516,13 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
                 view.background = null
                 view.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
             }
+        }
+        if (settings.aebMode != AebMode.OFF) {
+            binding.proChipAeb.setBackgroundResource(R.drawable.bg_pill_amber)
+            binding.proChipAeb.setTextColor(ContextCompat.getColor(this, R.color.amber_accent))
+        } else {
+            binding.proChipAeb.background = null
+            binding.proChipAeb.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
         }
 
         val lens = currentLens ?: return
@@ -1118,11 +1566,14 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
                 binding.proSeekBar.progress = (evToFraction(settings.exposureCompensation, lens) * 100f).roundToInt()
             }
             ProControl.WB -> {
+                val k = settings.manualKelvinWb
                 for (i in 0 until binding.proWbRow.childCount) {
                     val tv = binding.proWbRow.getChildAt(i) as? TextView ?: continue
-                    val selected = tv.tag == settings.whiteBalance
+                    val selected = k == null && tv.tag == settings.whiteBalance
                     styleZoomPill(tv, selected)
                 }
+                binding.proKelvinSeekBar.progress = if (k != null) ((k - 2500) / 100).coerceIn(0, 60) else 30
+                binding.txtProKelvinVal.text = k?.let { "${it}K" } ?: "AUTO"
             }
         }
         isUpdatingSliderProgrammatically = false
@@ -1141,7 +1592,8 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         }"
         val evStops = settings.exposureCompensation * (lens?.evStep ?: (1f / 3f))
         binding.proChipEv.text = String.format(Locale.US, "EV\n%+.1f", evStops)
-        binding.proChipWb.text = "WB\n${settings.whiteBalance.label}"
+        binding.proChipWb.text = "WB\n${settings.manualKelvinWb?.let { "${it}K" } ?: settings.whiteBalance.label}"
+        binding.proChipAeb.text = "AEB\n${settings.aebMode.shortBadge}"
     }
 
     private fun evToFraction(evIndex: Int, lens: CameraLensInfo): Float {
@@ -1253,7 +1705,7 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
             else -> chipJ100.isChecked = true
         }
 
-        // Grid
+        // Grid, Cinema Frame Guide, Watermark Frame
         val chipGNone = view.findViewById<Chip>(R.id.chipGridNone)
         val chipGThirds = view.findViewById<Chip>(R.id.chipGridThirds)
         val chipGGolden = view.findViewById<Chip>(R.id.chipGridGolden)
@@ -1263,6 +1715,30 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
             GridType.THIRDS -> chipGThirds.isChecked = true
             GridType.GOLDEN -> chipGGolden.isChecked = true
             GridType.CROSSHAIR -> chipGCross.isChecked = true
+        }
+
+        val chipGuideNone = view.findViewById<Chip>(R.id.chipGuideNone)
+        val chipGuide239 = view.findViewById<Chip>(R.id.chipGuide239)
+        val chipGuide185 = view.findViewById<Chip>(R.id.chipGuide185)
+        val chipGuide916 = view.findViewById<Chip>(R.id.chipGuide916)
+        val chipGuideAction = view.findViewById<Chip>(R.id.chipGuideAction)
+        when (settings.cinemaFrameGuide) {
+            CinemaFrameGuide.NONE -> chipGuideNone.isChecked = true
+            CinemaFrameGuide.SCOPE_239 -> chipGuide239.isChecked = true
+            CinemaFrameGuide.FLAT_185 -> chipGuide185.isChecked = true
+            CinemaFrameGuide.SOCIAL_916 -> chipGuide916.isChecked = true
+            CinemaFrameGuide.ACTION_SAFE -> chipGuideAction.isChecked = true
+        }
+
+        val chipWmNone = view.findViewById<Chip>(R.id.chipWmNone)
+        val chipWmLeica = view.findViewById<Chip>(R.id.chipWmLeica)
+        val chipWmCinema = view.findViewById<Chip>(R.id.chipWmCinema)
+        val chipWmMinimal = view.findViewById<Chip>(R.id.chipWmMinimal)
+        when (settings.watermarkStyle) {
+            WatermarkStyle.NONE -> chipWmNone.isChecked = true
+            WatermarkStyle.LEICA_CLASSIC -> chipWmLeica.isChecked = true
+            WatermarkStyle.CINEMA_DARK -> chipWmCinema.isChecked = true
+            WatermarkStyle.MINIMAL_OVERLAY -> chipWmMinimal.isChecked = true
         }
 
         val swCinemaGpu = view.findViewById<MaterialSwitch>(R.id.switchCinemaGpuVideo).apply {
@@ -1292,6 +1768,12 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
                     "Full-Sensor ${lens.maxPhotoMegapixelsRounded}MP Native HAL Output (Zero Downscale)"
                 }
             }
+        }
+        val swFalseColor = view.findViewById<MaterialSwitch>(R.id.switchFalseColor).apply {
+            isChecked = settings.enableFalseColor
+        }
+        val swAudioMeter = view.findViewById<MaterialSwitch>(R.id.switchAudioMeter).apply {
+            isChecked = settings.enableAudioMeter
         }
         val swLevel = view.findViewById<MaterialSwitch>(R.id.switchLevel).apply {
             isChecked = settings.enableLevelIndicator
@@ -1354,6 +1836,19 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
                 chipGCross.isChecked -> GridType.CROSSHAIR
                 else -> GridType.THIRDS
             }
+            val newGuide = when {
+                chipGuide239.isChecked -> CinemaFrameGuide.SCOPE_239
+                chipGuide185.isChecked -> CinemaFrameGuide.FLAT_185
+                chipGuide916.isChecked -> CinemaFrameGuide.SOCIAL_916
+                chipGuideAction.isChecked -> CinemaFrameGuide.ACTION_SAFE
+                else -> CinemaFrameGuide.NONE
+            }
+            val newWm = when {
+                chipWmLeica.isChecked -> WatermarkStyle.LEICA_CLASSIC
+                chipWmCinema.isChecked -> WatermarkStyle.CINEMA_DARK
+                chipWmMinimal.isChecked -> WatermarkStyle.MINIMAL_OVERLAY
+                else -> WatermarkStyle.NONE
+            }
 
             val updated = settings.copy(
                 videoResolution = newVideoRes,
@@ -1368,6 +1863,10 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
                 enableCinemaGpuVideo = swCinemaGpu.isChecked,
                 jpegQuality = newJpeg,
                 gridType = newGrid,
+                cinemaFrameGuide = newGuide,
+                watermarkStyle = newWm,
+                enableFalseColor = swFalseColor.isChecked,
+                enableAudioMeter = swAudioMeter.isChecked,
                 enableHdr10Video = swHdr10.isChecked,
                 enableStabilization = swStab.isChecked,
                 enableHardwareHdr = swHwHdr.isChecked,
@@ -1427,8 +1926,10 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
     // ═══════════════════════════════════════════════════════════════
 
     private fun syncAllUiState() {
+        val isVideoLike = settings.mode == CameraMode.VIDEO || settings.mode == CameraMode.TIMELAPSE
         syncTopBarUi()
         syncFilterDrawerUi()
+        syncContextualModePanels()
         syncModeStripUi()
         syncShutterUi(isRecording = controller?.isRecording == true, isPaused = controller?.isRecordingPaused == true)
         syncProControlsUi()
@@ -1438,7 +1939,7 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         binding.overlayView.showLevel = settings.enableLevelIndicator
         binding.overlayView.showHistogram = settings.enableHistogram
         binding.overlayView.showSquareMask = false
-        binding.glPreviewView.setTargetAspectRatio(settings.aspectRatio, settings.mode == CameraMode.VIDEO)
+        binding.glPreviewView.setTargetAspectRatio(settings.aspectRatio, isVideoLike)
         updateStatusPillText()
     }
 
@@ -1471,8 +1972,10 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
             binding.btnAiToggle.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
         }
 
-        val isFiltered = settings.photoFilter != PhotoStyleFilter.ORIGINAL
-        binding.txtActiveFilterBadge.text = settings.photoFilter.shortBadge
+        val isFiltered = settings.photoFilter != PhotoStyleFilter.ORIGINAL ||
+            !settings.proColorGrade.isNeutral ||
+            resolvedActiveLut != null
+        binding.txtActiveFilterBadge.text = resolvedActiveLut?.title?.take(7) ?: settings.photoFilter.shortBadge
         binding.btnFilterToggle.setBackgroundResource(if (isFiltered) R.drawable.bg_pill_amber else R.drawable.bg_pill_glass)
         binding.txtActiveFilterBadge.setTextColor(
             ContextCompat.getColor(this, if (isFiltered) R.color.amber_accent else R.color.text_primary)
@@ -1485,18 +1988,19 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
             binding.txtTimerValue.visibility = View.GONE
         }
 
-        if (settings.mode == CameraMode.VIDEO) {
+        if (settings.mode == CameraMode.VIDEO || settings.mode == CameraMode.TIMELAPSE) {
             val resLabel = activeVideoSize?.let {
                 if (it.height >= 2160) "4K" else "${it.height}p"
             } ?: settings.videoResolution.label
-            binding.btnRatioOrQuality.text = "$resLabel·${activeVideoFps}"
+            val suffix = if (settings.mode == CameraMode.TIMELAPSE) settings.timeLapseInterval.shortLabel else "${activeVideoFps}"
+            binding.btnRatioOrQuality.text = "$resLabel·$suffix"
         } else {
             binding.btnRatioOrQuality.text = settings.aspectRatio.label
         }
 
         // 1-Tap Full-Res 50MP/108MP Ultra-HD pill in PHOTO / PRO mode
         val lens = currentLens
-        val showHiResPill = controller?.isRecording != true &&
+        val showHiResPill = controller?.isRecording != true && !isLongExpRunning &&
             (settings.mode == CameraMode.PHOTO || settings.mode == CameraMode.PRO) &&
             lens != null &&
             lens.maxPhotoMegapixelsRounded >= 24
@@ -1519,8 +2023,11 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         val map = mapOf(
             CameraMode.NIGHT to binding.modeNight,
             CameraMode.HDR_PLUS to binding.modeHdr,
+            CameraMode.PORTRAIT to binding.modePortrait,
             CameraMode.PHOTO to binding.modePhoto,
             CameraMode.VIDEO to binding.modeVideo,
+            CameraMode.TIMELAPSE to binding.modeTimeLapse,
+            CameraMode.LONG_EXP to binding.modeLongExp,
             CameraMode.PRO to binding.modePro
         )
         map.forEach { (mode, tv) ->
@@ -1537,7 +2044,8 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
     private fun syncShutterUi(isRecording: Boolean, isPaused: Boolean) {
         val innerLp = binding.shutterInner.layoutParams
         val density = resources.displayMetrics.density
-        if (settings.mode == CameraMode.VIDEO) {
+        val isVideoLike = settings.mode == CameraMode.VIDEO || settings.mode == CameraMode.TIMELAPSE
+        if (isVideoLike) {
             if (isRecording) {
                 binding.shutterInner.setBackgroundResource(R.drawable.bg_shutter_inner_recording)
                 innerLp.width = (28 * density).roundToInt()
@@ -1546,8 +2054,9 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
                 binding.btnPauseResume.setImageResource(if (isPaused) R.drawable.ic_play else R.drawable.ic_pause)
                 binding.galleryContainer.visibility = View.INVISIBLE
                 binding.btnFlipCamera.visibility = View.INVISIBLE
-                binding.modeStrip.visibility = View.INVISIBLE
+                binding.modeStripScroll.visibility = View.INVISIBLE
                 binding.filterDrawer.visibility = View.GONE
+                binding.timeLapsePanel.visibility = View.GONE
                 binding.btnHiResTogglePill.visibility = View.GONE
                 binding.statusPill.setBackgroundResource(R.drawable.bg_pill_record)
                 binding.statusPill.setTextColor(Color.WHITE)
@@ -1558,10 +2067,22 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
                 binding.btnPauseResume.visibility = View.GONE
                 binding.galleryContainer.visibility = View.VISIBLE
                 binding.btnFlipCamera.visibility = View.VISIBLE
-                binding.modeStrip.visibility = View.VISIBLE
+                binding.modeStripScroll.visibility = View.VISIBLE
                 binding.statusPill.setBackgroundResource(R.drawable.bg_pill_glass)
                 binding.statusPill.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
             }
+        } else if (isLongExpRunning) {
+            binding.shutterInner.setBackgroundResource(R.drawable.bg_shutter_inner_recording)
+            innerLp.width = (28 * density).roundToInt()
+            innerLp.height = (28 * density).roundToInt()
+            binding.btnPauseResume.visibility = View.GONE
+            binding.galleryContainer.visibility = View.INVISIBLE
+            binding.btnFlipCamera.visibility = View.INVISIBLE
+            binding.modeStripScroll.visibility = View.INVISIBLE
+            binding.filterDrawer.visibility = View.GONE
+            binding.longExpPanel.visibility = View.GONE
+            binding.statusPill.setBackgroundResource(R.drawable.bg_pill_record)
+            binding.statusPill.setTextColor(Color.WHITE)
         } else {
             binding.shutterInner.setBackgroundResource(R.drawable.bg_shutter_inner_photo)
             innerLp.width = (58 * density).roundToInt()
@@ -1569,7 +2090,7 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
             binding.btnPauseResume.visibility = View.GONE
             binding.galleryContainer.visibility = View.VISIBLE
             binding.btnFlipCamera.visibility = View.VISIBLE
-            binding.modeStrip.visibility = View.VISIBLE
+            binding.modeStripScroll.visibility = View.VISIBLE
             binding.statusPill.setBackgroundResource(R.drawable.bg_pill_glass)
             binding.statusPill.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
         }
@@ -1577,34 +2098,44 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
     }
 
     private fun updateStatusPillText() {
-        if (controller?.isRecording == true) return
+        if (controller?.isRecording == true || isLongExpRunning) return
         val lens = currentLens
         val styleTag = if (settings.photoFilter != PhotoStyleFilter.ORIGINAL) " · ${settings.photoFilter.shortBadge}" else ""
+        val lutTag = resolvedActiveLut?.let { " · LUT" } ?: ""
         val smoothTag = if (settings.smoothnessLevel != SmoothnessLevel.OFF) " · ${settings.smoothnessLevel.shortBadge}" else ""
+        val fcTag = if (settings.enableFalseColor) " · IRE" else ""
         binding.statusPill.text = when (settings.mode) {
             CameraMode.VIDEO -> {
                 val res = activeVideoSize?.let { if (it.height >= 2160) "4K" else "${it.height}p" } ?: "1080p"
                 val hdr = if (activeHdr10Video) " · HDR10" else ""
-                val gpuStyle = if (settings.enableCinemaGpuVideo && !activeHdr10Video) "$styleTag$smoothTag" else ""
+                val gpuStyle = if (settings.enableCinemaGpuVideo && !activeHdr10Video) "$styleTag$lutTag" else ""
                 val stab = if (settings.enableStabilization && (lens?.supportsOis == true || lens?.supportsEis == true)) " · STAB" else ""
-                "$res ${activeVideoFps}fps · ${settings.videoCodec.shortLabel}$gpuStyle$hdr$stab"
+                "$res ${activeVideoFps}fps · ${settings.videoCodec.shortLabel}$gpuStyle$hdr$stab$fcTag"
             }
-            CameraMode.HDR_PLUS -> "HDR+ MERTENS$styleTag$smoothTag"
+            CameraMode.TIMELAPSE -> {
+                val res = activeVideoSize?.let { if (it.height >= 2160) "4K" else "${it.height}p" } ?: "1080p"
+                "TL ${settings.timeLapseInterval.shortLabel} · $res$styleTag$lutTag$fcTag"
+            }
+            CameraMode.PORTRAIT -> String.format(Locale.US, "PORTRAIT f/%.1f%s%s%s", settings.portraitAperture, styleTag, lutTag, fcTag)
+            CameraMode.LONG_EXP -> "${settings.longExpStyle.shortBadge} · ${settings.longExpDuration.label}$styleTag$lutTag"
+            CameraMode.HDR_PLUS -> "HDR+ MERTENS$styleTag$smoothTag$lutTag"
             CameraMode.NIGHT -> "NIGHT 4F$styleTag$smoothTag"
             CameraMode.PRO -> {
+                val aeb = if (settings.aebMode != AebMode.OFF) " · AEB ${settings.aebMode.shortBadge}" else ""
                 val raw = if (settings.enableRawDng && !settings.enableHiResPhoto && lens?.supportsRawDng == true) " · RAW" else ""
-                "PRO$styleTag$smoothTag$raw"
+                "PRO$styleTag$lutTag$aeb$raw$fcTag"
             }
             CameraMode.PHOTO -> {
                 val aiTag = if (settings.enableAiEngine) liveAiScene.badge else "PHOTO"
                 val mfTag = if (settings.enableAiEngine && settings.enableMultiFramePhoto && !settings.enableHiResPhoto) " · 3F" else ""
-                "$aiTag$styleTag$smoothTag$mfTag"
+                "$aiTag$styleTag$smoothTag$lutTag$mfTag$fcTag"
             }
         }
     }
 
     override fun onPreviewSizeChosen(previewSize: Dims, captureSize: Dims) {
-        binding.glPreviewView.setTargetAspectRatio(settings.aspectRatio, settings.mode == CameraMode.VIDEO)
+        val isVideoLike = settings.mode == CameraMode.VIDEO || settings.mode == CameraMode.TIMELAPSE
+        binding.glPreviewView.setTargetAspectRatio(settings.aspectRatio, isVideoLike)
         binding.glPreviewView.requestRender()
     }
 
@@ -1632,7 +2163,7 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
     override fun onProcessingStateChanged(isProcessing: Boolean, statusLabel: String?) {
         if (isProcessing) {
             binding.processingBanner.visibility = View.VISIBLE
-            binding.processingText.text = statusLabel ?: "Photonic Engine..."
+            binding.processingText.text = statusLabel ?: "Photonic Studio..."
         } else {
             binding.processingBanner.visibility = View.GONE
         }
@@ -1659,6 +2190,7 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
             recordingAccumulatedMs = 0L
             mainHandler.removeCallbacks(recordingClockRunnable)
             syncFilterDrawerUi()
+            syncContextualModePanels()
             updateStatusPillText()
         }
     }
@@ -1673,6 +2205,30 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
 
     override fun onHistogramUpdated(bins: FloatArray) {
         binding.overlayView.updateHistogram(bins)
+    }
+
+    override fun onRgbHistogramUpdated(rBins: FloatArray, gBins: FloatArray, bBins: FloatArray, lumaBins: FloatArray) {
+        binding.overlayView.updateRgbHistogram(rBins, gBins, bBins, lumaBins)
+    }
+
+    override fun onAudioLevelUpdated(normLevel: Float, db: Float, isLiveRecording: Boolean) {
+        binding.overlayView.updateAudioLevel(normLevel, db, isLiveRecording)
+    }
+
+    override fun onTimeLapseProgress(frameCount: Int) {
+        liveTimeLapseFrames = frameCount
+    }
+
+    override fun onLongExposureProgress(isActive: Boolean, framesCaptured: Int, elapsedSec: Float, totalSec: Int) {
+        isLongExpRunning = isActive
+        syncShutterUi(isRecording = false, isPaused = false)
+        if (isActive) {
+            binding.statusPill.text = String.format(Locale.US, "● EXP  %.1fs / %ds  (%dF)", elapsedSec, totalSec, framesCaptured)
+        } else {
+            syncFilterDrawerUi()
+            syncContextualModePanels()
+            updateStatusPillText()
+        }
     }
 
     override fun onAiSceneUpdated(scene: AiSceneType) {
@@ -1734,14 +2290,22 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
             showFeedback("Take a photo or video first")
             return
         }
+        if (!lastSavedIsVideo) {
+            // Launch built-in NoteCam Pro Photo Studio Editor & EXIF Inspector!
+            val editorIntent = Intent(this, PhotoEditorActivity::class.java).apply {
+                putExtra(PhotoEditorActivity.EXTRA_PHOTO_URI, uri.toString())
+            }
+            startActivity(editorIntent)
+            return
+        }
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, if (lastSavedIsVideo) "video/*" else "image/*")
+            setDataAndType(uri, "video/*")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         try {
             startActivity(intent)
         } catch (_: Exception) {
-            showFeedback("No gallery viewer installed")
+            showFeedback("No video viewer installed")
         }
     }
 }

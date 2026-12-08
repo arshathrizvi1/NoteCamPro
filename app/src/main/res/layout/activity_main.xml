@@ -349,7 +349,7 @@
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent">
 
-        <!-- Live iPhone Photographic Styles Filter Bar -->
+        <!-- Live 3-Tab Pro Studio Drawer (STYLES · PRO TUNE · 3D .CUBE LUTS) -->
         <LinearLayout
             android:id="@+id/filterDrawer"
             android:layout_width="match_parent"
@@ -361,61 +361,327 @@
             android:paddingHorizontal="8dp"
             android:paddingVertical="6dp">
 
-            <HorizontalScrollView
+            <!-- Compact 3-Tab Studio Switcher -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="24dp"
+                android:layout_marginBottom="5dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/tabStudioStyles"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_pill_amber"
+                    android:gravity="center"
+                    android:text="STYLES (22)"
+                    android:textColor="@color/amber_accent"
+                    android:textSize="9.5sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tabStudioTune"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_marginHorizontal="4dp"
+                    android:layout_weight="1"
+                    android:gravity="center"
+                    android:text="PRO TUNE"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="9.5sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tabStudioLuts"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:gravity="center"
+                    android:text="3D LUTS"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="9.5sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <!-- TAB 1: 22 Styles Carousel -->
+            <LinearLayout
+                android:id="@+id/studioStylesContent"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:scrollbars="none">
+                android:orientation="vertical">
+
+                <HorizontalScrollView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:scrollbars="none">
+
+                    <LinearLayout
+                        android:id="@+id/filterPillRow"
+                        android:layout_width="wrap_content"
+                        android:layout_height="32dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal" />
+                </HorizontalScrollView>
 
                 <LinearLayout
-                    android:id="@+id/filterPillRow"
-                    android:layout_width="wrap_content"
-                    android:layout_height="32dp"
+                    android:id="@+id/filterIntensityRow"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
                     android:gravity="center_vertical"
-                    android:orientation="horizontal" />
-            </HorizontalScrollView>
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="4dp">
 
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="INTENSITY"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="9sp"
+                        android:textStyle="bold" />
+
+                    <SeekBar
+                        android:id="@+id/filterIntensitySeekBar"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginHorizontal="6dp"
+                        android:layout_weight="1"
+                        android:max="100"
+                        android:progress="82"
+                        android:progressTint="@color/amber_accent"
+                        android:thumbTint="@color/amber_accent" />
+
+                    <TextView
+                        android:id="@+id/txtFilterIntensityValue"
+                        android:layout_width="34dp"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:gravity="end"
+                        android:text="82%"
+                        android:textColor="@color/amber_accent"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- TAB 2: Live Pro Color Studio Tune Sliders -->
             <LinearLayout
-                android:id="@+id/filterIntensityRow"
+                android:id="@+id/studioTuneContent"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingHorizontal="4dp">
+                android:orientation="vertical"
+                android:visibility="gone">
 
-                <TextView
-                    android:layout_width="wrap_content"
+                <HorizontalScrollView
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="INTENSITY"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="9sp"
-                    android:textStyle="bold" />
+                    android:scrollbars="none">
 
-                <SeekBar
-                    android:id="@+id/filterIntensitySeekBar"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_marginHorizontal="6dp"
-                    android:layout_weight="1"
-                    android:max="100"
-                    android:progress="85"
-                    android:progressTint="@color/amber_accent"
-                    android:thumbTint="@color/amber_accent" />
+                    <LinearLayout
+                        android:id="@+id/studioTunePillRow"
+                        android:layout_width="wrap_content"
+                        android:layout_height="30dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal" />
+                </HorizontalScrollView>
 
-                <TextView
-                    android:id="@+id/txtFilterIntensityValue"
-                    android:layout_width="34dp"
+                <LinearLayout
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:fontFamily="monospace"
-                    android:gravity="end"
-                    android:text="85%"
-                    android:textColor="@color/amber_accent"
-                    android:textSize="10sp"
-                    android:textStyle="bold" />
+                    android:layout_marginTop="4dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="4dp">
+
+                    <TextView
+                        android:id="@+id/btnStudioTuneReset"
+                        android:layout_width="wrap_content"
+                        android:layout_height="24dp"
+                        android:background="@drawable/bg_pill_amber"
+                        android:gravity="center"
+                        android:paddingHorizontal="8dp"
+                        android:text="RESET"
+                        android:textColor="@color/amber_accent"
+                        android:textSize="9sp"
+                        android:textStyle="bold" />
+
+                    <SeekBar
+                        android:id="@+id/studioTuneSeekBar"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginHorizontal="6dp"
+                        android:layout_weight="1"
+                        android:max="100"
+                        android:progress="50"
+                        android:progressTint="@color/amber_accent"
+                        android:thumbTint="@color/amber_accent" />
+
+                    <TextView
+                        android:id="@+id/txtStudioTuneVal"
+                        android:layout_width="38dp"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:gravity="end"
+                        android:text="0"
+                        android:textColor="@color/amber_accent"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- TAB 3: Custom .cube 3D LUTs & Built-in Cinema LUTs -->
+            <LinearLayout
+                android:id="@+id/studioLutsContent"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <HorizontalScrollView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:scrollbars="none">
+
+                    <LinearLayout
+                        android:id="@+id/studioLutPillRow"
+                        android:layout_width="wrap_content"
+                        android:layout_height="32dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal" />
+                </HorizontalScrollView>
+
+                <LinearLayout
+                    android:id="@+id/studioLutIntensityRow"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="4dp">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="LUT MIX"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="9sp"
+                        android:textStyle="bold" />
+
+                    <SeekBar
+                        android:id="@+id/studioLutSeekBar"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginHorizontal="6dp"
+                        android:layout_weight="1"
+                        android:max="100"
+                        android:progress="80"
+                        android:progressTint="@color/amber_accent"
+                        android:thumbTint="@color/amber_accent" />
+
+                    <TextView
+                        android:id="@+id/txtStudioLutVal"
+                        android:layout_width="34dp"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:gravity="end"
+                        android:text="80%"
+                        android:textColor="@color/amber_accent"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
             </LinearLayout>
         </LinearLayout>
 
-        <!-- Collapsible Pro Manual Control Panel -->
+        <!-- Contextual AI Portrait Bokeh Aperture Bar -->
+        <LinearLayout
+            android:id="@+id/portraitPanel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="12dp"
+            android:layout_marginBottom="6dp"
+            android:background="@drawable/bg_pill_glass"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="12dp"
+            android:paddingVertical="6dp"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="BOKEH"
+                android:textColor="@color/text_secondary"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+
+            <SeekBar
+                android:id="@+id/portraitApertureSeekBar"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginHorizontal="8dp"
+                android:layout_weight="1"
+                android:max="66"
+                android:progress="6"
+                android:progressTint="@color/amber_accent"
+                android:thumbTint="@color/amber_accent" />
+
+            <TextView
+                android:id="@+id/txtPortraitApertureVal"
+                android:layout_width="42dp"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:gravity="end"
+                android:text="f/2.0"
+                android:textColor="@color/amber_accent"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- Contextual Time-Lapse Interval Bar -->
+        <HorizontalScrollView
+            android:id="@+id/timeLapsePanel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="12dp"
+            android:layout_marginBottom="6dp"
+            android:background="@drawable/bg_pill_glass"
+            android:paddingHorizontal="8dp"
+            android:paddingVertical="5dp"
+            android:scrollbars="none"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/timeLapseChipRow"
+                android:layout_width="wrap_content"
+                android:layout_height="28dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal" />
+        </HorizontalScrollView>
+
+        <!-- Contextual Long Exposure Style & Duration Bar -->
+        <HorizontalScrollView
+            android:id="@+id/longExpPanel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="12dp"
+            android:layout_marginBottom="6dp"
+            android:background="@drawable/bg_pill_glass"
+            android:paddingHorizontal="8dp"
+            android:paddingVertical="5dp"
+            android:scrollbars="none"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/longExpChipRow"
+                android:layout_width="wrap_content"
+                android:layout_height="28dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal" />
+        </HorizontalScrollView>
+
+        <!-- Collapsible Pro Manual Control Panel (ISO / SHUTTER / MF / EV / WB+KELVIN / AEB) -->
         <LinearLayout
             android:id="@+id/proPanel"
             android:layout_width="match_parent"
@@ -442,7 +708,7 @@
                     android:gravity="center"
                     android:text="ISO\nAUTO"
                     android:textColor="@color/text_primary"
-                    android:textSize="10sp"
+                    android:textSize="9.5sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -453,7 +719,7 @@
                     android:gravity="center"
                     android:text="S\nAUTO"
                     android:textColor="@color/text_primary"
-                    android:textSize="10sp"
+                    android:textSize="9.5sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -462,9 +728,9 @@
                     android:layout_height="30dp"
                     android:layout_weight="1"
                     android:gravity="center"
-                    android:text="AF\nAUTO"
+                    android:text="MF\nAUTO"
                     android:textColor="@color/text_primary"
-                    android:textSize="10sp"
+                    android:textSize="9.5sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -475,7 +741,7 @@
                     android:gravity="center"
                     android:text="EV\n0.0"
                     android:textColor="@color/text_primary"
-                    android:textSize="10sp"
+                    android:textSize="9.5sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -486,7 +752,18 @@
                     android:gravity="center"
                     android:text="WB\nAWB"
                     android:textColor="@color/text_primary"
-                    android:textSize="10sp"
+                    android:textSize="9.5sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/proChipAeb"
+                    android:layout_width="0dp"
+                    android:layout_height="30dp"
+                    android:layout_weight="1"
+                    android:gravity="center"
+                    android:text="AEB\nOFF"
+                    android:textColor="@color/text_primary"
+                    android:textSize="9.5sp"
                     android:textStyle="bold" />
             </LinearLayout>
 
@@ -533,80 +810,167 @@
             </LinearLayout>
 
             <LinearLayout
-                android:id="@+id/proWbRow"
+                android:id="@+id/proWbContainer"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:gravity="center"
-                android:orientation="horizontal"
-                android:visibility="gone" />
+                android:layout_marginTop="6dp"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:id="@+id/proWbRow"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:orientation="horizontal" />
+
+                <!-- Manual Kelvin WB Slider (2500K – 8500K) -->
+                <LinearLayout
+                    android:id="@+id/proKelvinRow"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="KELVIN"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="9.5sp"
+                        android:textStyle="bold" />
+
+                    <SeekBar
+                        android:id="@+id/proKelvinSeekBar"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginHorizontal="6dp"
+                        android:layout_weight="1"
+                        android:max="60"
+                        android:progress="30"
+                        android:progressTint="@color/amber_accent"
+                        android:thumbTint="@color/amber_accent" />
+
+                    <TextView
+                        android:id="@+id/txtProKelvinVal"
+                        android:layout_width="48dp"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:gravity="end"
+                        android:text="AUTO"
+                        android:textColor="@color/amber_accent"
+                        android:textSize="10.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+            </LinearLayout>
         </LinearLayout>
 
-        <!-- Mode Selector Strip -->
-        <LinearLayout
-            android:id="@+id/modeStrip"
+        <!-- Scrollable 8-Mode Pro Studio Selector Strip -->
+        <HorizontalScrollView
+            android:id="@+id/modeStripScroll"
             android:layout_width="match_parent"
-            android:layout_height="32dp"
+            android:layout_height="34dp"
             android:layout_marginBottom="8dp"
-            android:gravity="center"
-            android:orientation="horizontal"
-            android:paddingHorizontal="12dp">
+            android:scrollbars="none">
 
-            <TextView
-                android:id="@+id/modeNight"
-                android:layout_width="0dp"
+            <LinearLayout
+                android:id="@+id/modeStrip"
+                android:layout_width="wrap_content"
                 android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:gravity="center"
-                android:text="NIGHT"
-                android:textColor="@color/text_secondary"
-                android:textSize="12sp"
-                android:textStyle="bold" />
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="14dp">
 
-            <TextView
-                android:id="@+id/modeHdr"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:gravity="center"
-                android:text="HDR+"
-                android:textColor="@color/text_secondary"
-                android:textSize="12sp"
-                android:textStyle="bold" />
+                <TextView
+                    android:id="@+id/modeNight"
+                    android:layout_width="wrap_content"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:paddingHorizontal="12dp"
+                    android:text="NIGHT"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
 
-            <TextView
-                android:id="@+id/modePhoto"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:gravity="center"
-                android:text="PHOTO"
-                android:textColor="@color/amber_accent"
-                android:textSize="13sp"
-                android:textStyle="bold" />
+                <TextView
+                    android:id="@+id/modeHdr"
+                    android:layout_width="wrap_content"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:paddingHorizontal="12dp"
+                    android:text="HDR+"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
 
-            <TextView
-                android:id="@+id/modeVideo"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:gravity="center"
-                android:text="VIDEO"
-                android:textColor="@color/text_secondary"
-                android:textSize="12sp"
-                android:textStyle="bold" />
+                <TextView
+                    android:id="@+id/modePortrait"
+                    android:layout_width="wrap_content"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:paddingHorizontal="12dp"
+                    android:text="PORTRAIT"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
 
-            <TextView
-                android:id="@+id/modePro"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:gravity="center"
-                android:text="PRO"
-                android:textColor="@color/text_secondary"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-        </LinearLayout>
+                <TextView
+                    android:id="@+id/modePhoto"
+                    android:layout_width="wrap_content"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:paddingHorizontal="12dp"
+                    android:text="PHOTO"
+                    android:textColor="@color/amber_accent"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/modeVideo"
+                    android:layout_width="wrap_content"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:paddingHorizontal="12dp"
+                    android:text="VIDEO"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/modeTimeLapse"
+                    android:layout_width="wrap_content"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:paddingHorizontal="12dp"
+                    android:text="TIME-LAPSE"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/modeLongExp"
+                    android:layout_width="wrap_content"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:paddingHorizontal="12dp"
+                    android:text="LONG EXP"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/modePro"
+                    android:layout_width="wrap_content"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:paddingHorizontal="12dp"
+                    android:text="PRO"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+        </HorizontalScrollView>
 
         <!-- Shutter Action Deck -->
         <androidx.constraintlayout.widget.ConstraintLayout

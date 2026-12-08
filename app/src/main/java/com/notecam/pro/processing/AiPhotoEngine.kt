@@ -68,7 +68,15 @@ object AiPhotoEngine {
         filter: PhotoStyleFilter,
         filterIntensity: Float,
         jpegQuality: Int = 98,
-        preserveFullResolution: Boolean = false
+        preserveFullResolution: Boolean = false,
+        proColorGrade: ProColorGrade = ProColorGrade.NEUTRAL,
+        cubeLut: CubeLut3D? = null,
+        lutIntensity: Float = 0.80f,
+        portraitAperture: Float? = null,
+        portraitFocusX: Float = 0.5f,
+        portraitFocusY: Float = 0.44f,
+        watermarkStyle: WatermarkStyle = WatermarkStyle.NONE,
+        exifInfo: PhotoExifInfo = PhotoExifInfo()
     ): Pair<ByteArray, AiSceneType> {
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, boundsOpts)
@@ -79,7 +87,7 @@ object AiPhotoEngine {
         val longEdgeRaw = max(rawW, rawH)
 
         // FULL 50MP / 108MP ULTRA-HD PATH: process natively in C++ strips without downsampling to 12MP!
-        if (preserveFullResolution && longEdgeRaw > 4608) {
+        if (preserveFullResolution && portraitAperture == null && longEdgeRaw > 4608) {
             OpenCvPhotoEngine.enhanceFullResJpegInNativeStrips(
                 jpegBytes = jpegBytes,
                 rotationDegrees = rotationDegrees,
@@ -91,7 +99,10 @@ object AiPhotoEngine {
                 smoothnessLevel = smoothnessLevel,
                 filter = filter,
                 filterIntensity = filterIntensity,
-                jpegQuality = jpegQuality
+                jpegQuality = jpegQuality,
+                proColorGrade = proColorGrade,
+                cubeLut = cubeLut,
+                lutIntensity = lutIntensity
             )?.let { return it }
         }
 
@@ -137,9 +148,22 @@ object AiPhotoEngine {
                 working = mutableCopy
             }
 
+            // Optional AI Computational Portrait Bokeh (applied cleanly before tonal color grade!)
+            if (portraitAperture != null) {
+                PortraitBokehProcessor.applyPortraitBokehInPlace(
+                    bitmap = working,
+                    fNumber = portraitAperture,
+                    focusNormX = portraitFocusX,
+                    focusNormY = portraitFocusY
+                )
+            }
+
+            val hasLut = cubeLut != null && lutIntensity > 0.01f
             val needsEnhancement = enableAi ||
                 (filter != PhotoStyleFilter.ORIGINAL && filterIntensity > 0.01f) ||
-                smoothnessLevel != SmoothnessLevel.OFF
+                smoothnessLevel != SmoothnessLevel.OFF ||
+                !proColorGrade.isNeutral ||
+                hasLut
 
             val scene = if (needsEnhancement) {
                 val w = working.width
@@ -179,12 +203,24 @@ object AiPhotoEngine {
                     sharpnessProfile = sharpnessProfile,
                     smoothnessLevel = smoothnessLevel,
                     precomputedGuidedBase = nativeGuided,
-                    alreadyNativeSmoothed = nativeGuided != null
+                    alreadyNativeSmoothed = nativeGuided != null,
+                    proColorGrade = proColorGrade,
+                    cubeLut = cubeLut,
+                    lutIntensity = lutIntensity
                 )
                 working.setPixels(prePixels, 0, w, 0, 0, w, h)
                 analysis.scene
             } else {
                 AiSceneType.BALANCED
+            }
+
+            // Optional Pro Leica / Cinema Dark / Minimal EXIF Watermark Frame
+            if (watermarkStyle != WatermarkStyle.NONE) {
+                val framed = WatermarkRenderer.applyToBitmap(working, watermarkStyle, exifInfo)
+                if (framed !== working) {
+                    working.recycle()
+                    working = framed
+                }
             }
 
             val baos = ByteArrayOutputStream(jpegBytes.size)
@@ -235,7 +271,10 @@ object AiPhotoEngine {
         sharpnessProfile: SharpnessProfile = SharpnessProfile.NATURAL_SOFT,
         smoothnessLevel: SmoothnessLevel = SmoothnessLevel.IPHONE_SILKY,
         precomputedGuidedBase: Triple<FloatArray, Int, Int>? = null,
-        alreadyNativeSmoothed: Boolean = false
+        alreadyNativeSmoothed: Boolean = false,
+        proColorGrade: ProColorGrade = ProColorGrade.NEUTRAL,
+        cubeLut: CubeLut3D? = null,
+        lutIntensity: Float = 0.80f
     ): AiSceneAnalysis {
         val analysis = analyzeScene(pixels, width, height)
         val (guidedIllum, mapW, mapH) = precomputedGuidedBase ?: run {
@@ -259,7 +298,10 @@ object AiPhotoEngine {
             smoothnessLevel = smoothnessLevel,
             filter = filter,
             filterIntensity = filterIntensity,
-            alreadyNativeSmoothed = alreadyNativeSmoothed
+            alreadyNativeSmoothed = alreadyNativeSmoothed,
+            proColorGrade = proColorGrade,
+            cubeLut = cubeLut,
+            lutIntensity = lutIntensity
         )
         return analysis
     }
@@ -283,9 +325,13 @@ object AiPhotoEngine {
         smoothnessLevel: SmoothnessLevel,
         filter: PhotoStyleFilter,
         filterIntensity: Float,
-        alreadyNativeSmoothed: Boolean
+        alreadyNativeSmoothed: Boolean,
+        proColorGrade: ProColorGrade = ProColorGrade.NEUTRAL,
+        cubeLut: CubeLut3D? = null,
+        lutIntensity: Float = 0.80f
     ) {
         val clampedIntensity = filterIntensity.coerceIn(0f, 1f)
+        val clampedLutIntensity = if (cubeLut != null) lutIntensity.coerceIn(0f, 1f) else 0f
         val aiScale = if (enableAi) aiStrength.scale else 0f
 
         // Pure-Kotlin Edge-Preserving Silky Surface Smoother fallback (when OpenCV native not run)
@@ -305,26 +351,32 @@ object AiPhotoEngine {
         val adaptiveSky = if (filter.isAdaptiveAi && globalAnalysis.scene == AiSceneType.LANDSCAPE) 0.10f else 0f
         val adaptiveSkinGlow = if (filter.isAdaptiveAi && globalAnalysis.scene == AiSceneType.PORTRAIT) 0.08f else 0f
 
+        val effExposureMul = if (abs(proColorGrade.exposure) > 0.005f) {
+            2.0.pow(proColorGrade.exposure.toDouble()).toFloat().coerceIn(0.45f, 2.2f)
+        } else 1f
+
         val effShadowLift = (
             (if (enableAi) globalAnalysis.autoShadowLift * aiScale else 0f) +
-                filter.shadowLift * clampedIntensity
-            ).coerceIn(-0.18f, 0.32f)
+                filter.shadowLift * clampedIntensity +
+                proColorGrade.shadows * 0.48f
+            ).coerceIn(-0.35f, 0.45f)
 
         val effHighlightRoll = (
             (if (enableAi) -globalAnalysis.autoHighlightRecover * aiScale else 0f) +
-                filter.highlightRoll * clampedIntensity
-            ).coerceIn(-0.32f, 0.14f)
+                filter.highlightRoll * clampedIntensity +
+                proColorGrade.highlights * 0.50f
+            ).coerceIn(-0.42f, 0.30f)
 
         val aiContrastDelta = if (enableAi) globalAnalysis.autoContrastBoost * aiScale * 0.50f else 0f
         val filterContrastDelta = (filter.contrast - 1f) * clampedIntensity
-        val effContrast = (1f + aiContrastDelta + filterContrastDelta).coerceIn(0.88f, 1.24f)
+        val effContrast = (1f + aiContrastDelta + filterContrastDelta + proColorGrade.contrast).coerceIn(0.65f, 1.45f)
 
-        val effSaturation = 1f + (filter.saturation - 1f) * clampedIntensity
+        val effSaturation = (1f + (filter.saturation - 1f) * clampedIntensity + proColorGrade.saturation).coerceIn(0f, 1.75f)
         val effVibrance = (
             (if (enableAi) 0.07f * aiScale else 0f) + filter.vibrance * clampedIntensity
             ).coerceIn(0f, 0.34f)
-        val effWarmth = (filter.warmth + adaptiveWarmth) * clampedIntensity
-        val effTint = filter.tint * clampedIntensity
+        val effWarmth = ((filter.warmth + adaptiveWarmth) * clampedIntensity + proColorGrade.warmth).coerceIn(-0.85f, 0.85f)
+        val effTint = (filter.tint * clampedIntensity + proColorGrade.tint).coerceIn(-0.85f, 0.85f)
         val effSkyBoost = (
             (if (enableAi && globalAnalysis.scene == AiSceneType.LANDSCAPE) 0.10f * aiScale else 0f) +
                 (filter.skyBoost + adaptiveSky) * clampedIntensity
@@ -348,9 +400,12 @@ object AiPhotoEngine {
             else filter.clarity * clampedIntensity * 0.55f * silkyDamp
             ).coerceIn(0f, 0.22f)
 
-        val awbR = if (enableAi) globalAnalysis.awbGainR else 1f
-        val awbG = if (enableAi) globalAnalysis.awbGainG else 1f
-        val awbB = if (enableAi) globalAnalysis.awbGainB else 1f
+        // Manual Kelvin WB (2500K-8500K) overrides auto-AWB cast when set in Pro mode!
+        val (kR, kG, kB) = proColorGrade.computeKelvinRgbGains()
+        val hasManualKelvin = proColorGrade.kelvinWb != null
+        val awbR = if (hasManualKelvin) kR else if (enableAi) globalAnalysis.awbGainR else 1f
+        val awbG = if (hasManualKelvin) kG else if (enableAi) globalAnalysis.awbGainG else 1f
+        val awbB = if (hasManualKelvin) kB else if (enableAi) globalAnalysis.awbGainB else 1f
 
         val contrastLut = FloatArray(256) { idx ->
             val x = idx / 255f
@@ -364,11 +419,12 @@ object AiPhotoEngine {
         val lumaPlane = FloatArray(width * stripHeight)
         val skinMask = FloatArray(width * stripHeight)
 
-        // Pass 1 (Parallel): AWB + Guided Smart HDR + Filmic Shoulder + Skin Radiance + 21 AI Styles
+        // Pass 1 (Parallel): Exposure + Kelvin/AWB + Guided Smart HDR + Filmic + Skin Radiance + 22 Styles + 3D LUT
         runParallelRows(stripHeight) { startY, endY ->
             val inv255 = 1f / 255f
             val invW = 1f / max(1, width - 1).toFloat()
             val invFullH = 1f / max(1, fullHeight - 1).toFloat()
+            val lutOut = FloatArray(3)
 
             for (y in startY until endY) {
                 val globalY = stripStartY + y
@@ -387,10 +443,10 @@ object AiPhotoEngine {
                     var g = ((px shr 8) and 0xFF) * inv255
                     var b = (px and 0xFF) * inv255
 
-                    // 1. Gentle AWB cast removal
-                    r = (r * awbR).coerceIn(0f, 1f)
-                    g = (g * awbG).coerceIn(0f, 1f)
-                    b = (b * awbB).coerceIn(0f, 1f)
+                    // 1. Pro Studio Exposure + Kelvin WB / Gentle AWB cast removal
+                    r = softClip(r * awbR * effExposureMul)
+                    g = softClip(g * awbG * effExposureMul)
+                    b = softClip(b * awbB * effExposureMul)
 
                     // Soft YCbCr human skin probability mask
                     val yVal = 0.299f * r + 0.587f * g + 0.114f * b
@@ -435,11 +491,11 @@ object AiPhotoEngine {
                             targetLuma = targetLuma.pow(gamma)
                         }
                         if (abs(effHighlightRoll) > 0.005f && localL > 0.48f) {
-                            val hiFactor = (1f + effHighlightRoll * 0.36f * highWeight).coerceIn(0.78f, 1.14f)
+                            val hiFactor = (1f + effHighlightRoll * 0.36f * highWeight).coerceIn(0.74f, 1.22f)
                             targetLuma *= hiFactor
                         }
 
-                        val ratio = (targetLuma / lumaPre).coerceIn(0.70f, 2.0f)
+                        val ratio = (targetLuma / lumaPre).coerceIn(0.65f, 2.15f)
                         r = softClip(r * ratio)
                         g = softClip(g * ratio)
                         b = softClip(b * ratio)
@@ -500,13 +556,21 @@ object AiPhotoEngine {
                         val skinDamp = 1f - skinProb * 0.68f
                         val vibFactor = 1f + effVibrance * (1f - sat) * skinDamp
                         val satFactor = 1f + (effSaturation - 1f) * skinDamp
-                        val totalChroma = (vibFactor * satFactor).coerceIn(0f, 1.48f)
+                        val totalChroma = (vibFactor * satFactor).coerceIn(0f, 1.55f)
                         r = (lumaFinal + (r - lumaFinal) * totalChroma).coerceIn(0f, 1f)
                         g = (lumaFinal + (g - lumaFinal) * totalChroma).coerceIn(0f, 1f)
                         b = (lumaFinal + (b - lumaFinal) * totalChroma).coerceIn(0f, 1f)
                     }
 
-                    // 9. Gentle Optical Leica/Cinema Vignette
+                    // 9. Custom / Built-In 3D .cube LUT Grading (Trilinear Interpolation!)
+                    if (cubeLut != null && clampedLutIntensity > 0.01f) {
+                        cubeLut.lookupRgb(r, g, b, lutOut)
+                        r = r * (1f - clampedLutIntensity) + lutOut[0] * clampedLutIntensity
+                        g = g * (1f - clampedLutIntensity) + lutOut[1] * clampedLutIntensity
+                        b = b * (1f - clampedLutIntensity) + lutOut[2] * clampedLutIntensity
+                    }
+
+                    // 10. Gentle Optical Leica/Cinema Vignette
                     if (effVignette > 0.005f) {
                         val dxCenter = (uNorm - 0.5f) * 2f
                         val r2 = (dxCenter * dxCenter + dyCenter * dyCenter) * 0.5f

@@ -246,7 +246,10 @@ object OpenCvPhotoEngine {
         smoothnessLevel: SmoothnessLevel,
         filter: PhotoStyleFilter,
         filterIntensity: Float,
-        jpegQuality: Int
+        jpegQuality: Int = 98,
+        proColorGrade: ProColorGrade = ProColorGrade.NEUTRAL,
+        cubeLut: CubeLut3D? = null,
+        lutIntensity: Float = 0.80f
     ): Pair<ByteArray, AiSceneType>? {
         if (!isAvailable()) return null
         val mob = MatOfByte(*jpegBytes)
@@ -313,9 +316,12 @@ object OpenCvPhotoEngine {
 
             val fullW = cur.cols()
             val fullH = cur.rows()
+            val hasLut = cubeLut != null && lutIntensity > 0.01f
             val needsEnhancement = enableAi ||
                 (filter != PhotoStyleFilter.ORIGINAL && filterIntensity > 0.01f) ||
-                smoothnessLevel != SmoothnessLevel.OFF
+                smoothnessLevel != SmoothnessLevel.OFF ||
+                !proColorGrade.isNeutral ||
+                hasLut
 
             var detectedScene = AiSceneType.BALANCED
             if (needsEnhancement) {
@@ -392,7 +398,10 @@ object OpenCvPhotoEngine {
                             smoothnessLevel = smoothnessLevel,
                             filter = filter,
                             filterIntensity = filterIntensity,
-                            alreadyNativeSmoothed = true
+                            alreadyNativeSmoothed = true,
+                            proColorGrade = proColorGrade,
+                            cubeLut = cubeLut,
+                            lutIntensity = lutIntensity
                         )
                         for (i in 0 until fullW * sh) {
                             val px = stripPixels[i]

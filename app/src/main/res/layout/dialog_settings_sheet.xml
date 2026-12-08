@@ -442,7 +442,7 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="VIEWFINDER &amp; TOOLS"
+            android:text="PRO BROADCAST SCOPES, GUIDES &amp; WATERMARK"
             android:textColor="@color/text_secondary"
             android:textSize="11sp"
             android:textStyle="bold" />
@@ -492,19 +492,123 @@
                 android:text="Cross" />
         </com.google.android.material.chip.ChipGroup>
 
-        <com.google.android.material.materialswitch.MaterialSwitch
-            android:id="@+id/switchLevel"
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="Cinema Frame Guides &amp; Aspect Masks"
+            android:textColor="@color/text_primary"
+            android:textSize="14sp" />
+
+        <com.google.android.material.chip.ChipGroup
+            android:id="@+id/chipGroupFrameGuide"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:text="Electronic Level Horizon"
+            app:selectionRequired="true"
+            app:singleSelection="true">
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipGuideNone"
+                style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Off" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipGuide239"
+                style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="2.39:1" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipGuide185"
+                style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="1.85:1" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipGuide916"
+                style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="9:16 Safe" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipGuideAction"
+                style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Action Safe" />
+        </com.google.android.material.chip.ChipGroup>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="Pro EXIF Photo Watermark Frame"
+            android:textColor="@color/text_primary"
+            android:textSize="14sp" />
+
+        <com.google.android.material.chip.ChipGroup
+            android:id="@+id/chipGroupWatermark"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            app:selectionRequired="true"
+            app:singleSelection="true">
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipWmNone"
+                style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Off" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipWmLeica"
+                style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Leica White" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipWmCinema"
+                style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Cinema Dark" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipWmMinimal"
+                style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Minimal" />
+        </com.google.android.material.chip.ChipGroup>
+
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/switchFalseColor"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="ARRI False Color Exposure Map (IRE Heatmap)"
             android:textColor="@color/text_primary" />
 
         <com.google.android.material.materialswitch.MaterialSwitch
             android:id="@+id/switchHistogram"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Live Luminance Histogram"
+            android:text="Live RGB Parade + Luma Histogram"
+            android:textColor="@color/text_primary" />
+
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/switchAudioMeter"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Real-Time Audio dB VU Peak Meter (Video)"
             android:textColor="@color/text_primary" />
 
         <com.google.android.material.materialswitch.MaterialSwitch
@@ -519,6 +623,13 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:text="Overexposure Zebra Stripes (Display HUD)"
+            android:textColor="@color/text_primary" />
+
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/switchLevel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Electronic Level Horizon"
             android:textColor="@color/text_primary" />
 
         <com.google.android.material.materialswitch.MaterialSwitch

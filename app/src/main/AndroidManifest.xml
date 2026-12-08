@@ -43,5 +43,12 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".PhotoEditorActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.NoteCamPro" />
+
     </application>
 </manifest>

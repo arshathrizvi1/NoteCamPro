@@ -83,12 +83,12 @@ data class DeviceCameraProfile(
     val primaryBackLens: CameraLensInfo?
 ) {
     fun buildDiagnosticsSummary(openCvLoaded: Boolean = false): String = buildString {
-        appendLine("NoteCam Pro v5.0 Silky Photonic & 108MP Engine")
+        appendLine("NoteCam Pro v6.0 Complete Studio Suite")
         appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
         appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
         appendLine("Chipset/Board: ${Build.HARDWARE} / ${Build.BOARD}")
-        appendLine("OpenCV C++ NEON Engine: ${if (openCvLoaded) "ACTIVE (Domain-Transform Silky + AlignMTB + Mertens HDR)" else "Kotlin Fallback"}")
-        appendLine("EGL14 Cinema Video Pipeline: ACTIVE (Zero-Stretch + Live Silky Smooth + 21 Styles)")
+        appendLine("OpenCV C++ NEON Engine: ${if (openCvLoaded) "ACTIVE (Silky + Portrait Bokeh + AlignMTB + Mertens HDR)" else "Kotlin Fallback"}")
+        appendLine("EGL14 Cinema & Time-Lapse Pipeline: ACTIVE (Zero-Stretch + 3D .cube LUTs + False Color + 22 Styles)")
         appendLine()
         val allLenses = backLenses + listOfNotNull(frontLens)
         if (allLenses.isEmpty()) {

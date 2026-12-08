@@ -4,15 +4,23 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.hardware.camera2.CaptureRequest
 import com.notecam.pro.processing.AiEnhanceStrength
+import com.notecam.pro.processing.CubeLutEngine
+import com.notecam.pro.processing.LongExpDuration
+import com.notecam.pro.processing.LongExpStyle
 import com.notecam.pro.processing.PhotoStyleFilter
+import com.notecam.pro.processing.ProColorGrade
 import com.notecam.pro.processing.SharpnessProfile
 import com.notecam.pro.processing.SmoothnessLevel
+import com.notecam.pro.processing.WatermarkStyle
 
 enum class CameraMode(val label: String) {
     NIGHT("NIGHT"),
     HDR_PLUS("HDR+"),
+    PORTRAIT("PORTRAIT"),
     PHOTO("PHOTO"),
     VIDEO("VIDEO"),
+    TIMELAPSE("TIME-LAPSE"),
+    LONG_EXP("LONG EXP"),
     PRO("PRO")
 }
 
@@ -34,6 +42,28 @@ enum class GridType(val label: String) {
     THIRDS("3×3"),
     GOLDEN("Golden"),
     CROSSHAIR("Cross")
+}
+
+enum class CinemaFrameGuide(val label: String, val badge: String) {
+    NONE("Off", ""),
+    SCOPE_239("2.39:1 Scope", "2.39:1 SCOPE"),
+    FLAT_185("1.85:1 Cinema", "1.85:1 CINEMA"),
+    SOCIAL_916("9:16 Reels Safe", "9:16 SAFE"),
+    ACTION_SAFE("90% Action Safe", "ACTION SAFE")
+}
+
+enum class TimeLapseInterval(val label: String, val shortLabel: String, val intervalMs: Long) {
+    MS_500("0.5s (15×)", "0.5s", 500L),
+    SEC_1("1s (30×)", "1s", 1000L),
+    SEC_2("2s (60×)", "2s", 2000L),
+    SEC_5("5s (150×)", "5s", 5000L),
+    SEC_10("10s (300×)", "10s", 10000L)
+}
+
+enum class AebMode(val label: String, val shortBadge: String, val frameCount: Int, val evSpan: Float) {
+    OFF("Off", "OFF", 1, 0f),
+    AEB_3("3-Shot ±1.5EV", "3F", 3, 1.5f),
+    AEB_5("5-Shot ±2.0EV", "5F", 5, 2.0f)
 }
 
 enum class VideoResolutionOption(val label: String, val width: Int, val height: Int) {
@@ -99,19 +129,47 @@ data class CameraSettings(
     val enableHistogram: Boolean = false,
     val enableFocusPeaking: Boolean = false,
     val enableZebraStripes: Boolean = false,
+    // v6.0 Complete Pro Studio Suite
+    val enableFalseColor: Boolean = false,
+    val enableAudioMeter: Boolean = true,
+    val cinemaFrameGuide: CinemaFrameGuide = CinemaFrameGuide.NONE,
+    val watermarkStyle: WatermarkStyle = WatermarkStyle.NONE,
+    val aebMode: AebMode = AebMode.OFF,
+    val timeLapseInterval: TimeLapseInterval = TimeLapseInterval.SEC_1,
+    val portraitAperture: Float = 2.0f,
+    val longExpStyle: LongExpStyle = LongExpStyle.SILKY_WATER,
+    val longExpDuration: LongExpDuration = LongExpDuration.SEC_4,
+    val proColorGrade: ProColorGrade = ProColorGrade.NEUTRAL,
+    val activeLutId: String = CubeLutEngine.LUT_NONE_ID,
+    val lutIntensity: Int = 80,
     // Runtime Pro manual state
     val manualIso: Int? = null,
     val manualExposureNs: Long? = null,
     val manualFocusDistance: Float? = null,
     val exposureCompensation: Int = 0,
-    val whiteBalance: WhiteBalanceOption = WhiteBalanceOption.AUTO
-)
+    val whiteBalance: WhiteBalanceOption = WhiteBalanceOption.AUTO,
+    val manualKelvinWb: Int? = null
+) {
+    /**
+     * Effective color grade including any active Pro Manual Kelvin White Balance (2500K..8500K).
+     */
+    fun effectiveColorGrade(): ProColorGrade = proColorGrade.copy(kelvinWb = manualKelvinWb)
+}
 
 class CameraSettingsStore(context: Context) {
     private val prefs: SharedPreferences =
-        context.getSharedPreferences("notecam_pro_prefs_v5", Context.MODE_PRIVATE)
+        context.getSharedPreferences("notecam_pro_prefs_v6", Context.MODE_PRIVATE)
 
     fun load(): CameraSettings {
+        val loadedGrade = ProColorGrade(
+            exposure = prefs.getFloat("grade_exp", 0f).coerceIn(-1f, 1f),
+            contrast = prefs.getFloat("grade_con", 0f).coerceIn(-0.4f, 0.4f),
+            highlights = prefs.getFloat("grade_hi", 0f).coerceIn(-0.5f, 0.5f),
+            shadows = prefs.getFloat("grade_sh", 0f).coerceIn(-0.5f, 0.5f),
+            saturation = prefs.getFloat("grade_sat", 0f).coerceIn(-0.5f, 0.5f),
+            warmth = prefs.getFloat("grade_warm", 0f).coerceIn(-0.5f, 0.5f),
+            tint = prefs.getFloat("grade_tint", 0f).coerceIn(-0.5f, 0.5f)
+        )
         return CameraSettings(
             mode = enumValueOrDefault(prefs.getString("mode", null), CameraMode.PHOTO),
             aspectRatio = enumValueOrDefault(prefs.getString("aspect", null), AspectRatioOption.RATIO_4_3),
@@ -141,11 +199,24 @@ class CameraSettingsStore(context: Context) {
             mirrorFrontCamera = prefs.getBoolean("mirror_front", true),
             enableHistogram = prefs.getBoolean("histogram", false),
             enableFocusPeaking = prefs.getBoolean("focus_peaking", false),
-            enableZebraStripes = prefs.getBoolean("zebra_stripes", false)
+            enableZebraStripes = prefs.getBoolean("zebra_stripes", false),
+            enableFalseColor = prefs.getBoolean("false_color", false),
+            enableAudioMeter = prefs.getBoolean("audio_meter", true),
+            cinemaFrameGuide = enumValueOrDefault(prefs.getString("frame_guide", null), CinemaFrameGuide.NONE),
+            watermarkStyle = enumValueOrDefault(prefs.getString("watermark", null), WatermarkStyle.NONE),
+            aebMode = enumValueOrDefault(prefs.getString("aeb_mode", null), AebMode.OFF),
+            timeLapseInterval = enumValueOrDefault(prefs.getString("timelapse_interval", null), TimeLapseInterval.SEC_1),
+            portraitAperture = prefs.getFloat("portrait_aperture", 2.0f).coerceIn(1.4f, 8.0f),
+            longExpStyle = enumValueOrDefault(prefs.getString("long_exp_style", null), LongExpStyle.SILKY_WATER),
+            longExpDuration = enumValueOrDefault(prefs.getString("long_exp_dur", null), LongExpDuration.SEC_4),
+            proColorGrade = loadedGrade,
+            activeLutId = prefs.getString("active_lut_id", CubeLutEngine.LUT_NONE_ID) ?: CubeLutEngine.LUT_NONE_ID,
+            lutIntensity = prefs.getInt("lut_intensity", 80).coerceIn(0, 100)
         )
     }
 
     fun save(settings: CameraSettings) {
+        val g = settings.proColorGrade
         prefs.edit()
             .putString("mode", settings.mode.name)
             .putString("aspect", settings.aspectRatio.name)
@@ -176,6 +247,24 @@ class CameraSettingsStore(context: Context) {
             .putBoolean("histogram", settings.enableHistogram)
             .putBoolean("focus_peaking", settings.enableFocusPeaking)
             .putBoolean("zebra_stripes", settings.enableZebraStripes)
+            .putBoolean("false_color", settings.enableFalseColor)
+            .putBoolean("audio_meter", settings.enableAudioMeter)
+            .putString("frame_guide", settings.cinemaFrameGuide.name)
+            .putString("watermark", settings.watermarkStyle.name)
+            .putString("aeb_mode", settings.aebMode.name)
+            .putString("timelapse_interval", settings.timeLapseInterval.name)
+            .putFloat("portrait_aperture", settings.portraitAperture)
+            .putString("long_exp_style", settings.longExpStyle.name)
+            .putString("long_exp_dur", settings.longExpDuration.name)
+            .putFloat("grade_exp", g.exposure)
+            .putFloat("grade_con", g.contrast)
+            .putFloat("grade_hi", g.highlights)
+            .putFloat("grade_sh", g.shadows)
+            .putFloat("grade_sat", g.saturation)
+            .putFloat("grade_warm", g.warmth)
+            .putFloat("grade_tint", g.tint)
+            .putString("active_lut_id", settings.activeLutId)
+            .putInt("lut_intensity", settings.lutIntensity)
             .apply()
     }
 
