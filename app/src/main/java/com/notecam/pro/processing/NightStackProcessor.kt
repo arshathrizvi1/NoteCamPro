@@ -33,6 +33,13 @@ object NightStackProcessor {
         if (frames.isEmpty()) return ByteArray(0)
         if (frames.size == 1) return frames.first()
 
+        // Prefer native OpenCV C++ AlignMTB handheld registration + motion-aware temporal denoise!
+        OpenCvPhotoEngine.alignAndStackBurst(
+            frames = frames,
+            shadowLiftStrength = shadowLiftStrength,
+            jpegQuality = jpegQuality
+        )?.let { return it }
+
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         val refBytes = frames.first()
         BitmapFactory.decodeByteArray(refBytes, 0, refBytes.size, boundsOpts)

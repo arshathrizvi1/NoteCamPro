@@ -35,6 +35,9 @@ object HdrFusionProcessor {
         overBytes: ByteArray,
         jpegQuality: Int = 98
     ): ByteArray {
+        // Prefer native OpenCV C++ AlignMTB + Multi-Scale Laplacian Pyramid Mertens Exposure Fusion!
+        OpenCvPhotoEngine.fuseHdrMertens(underBytes, midBytes, overBytes, jpegQuality)?.let { return it }
+
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(midBytes, 0, midBytes.size, boundsOpts)
         val width = boundsOpts.outWidth
@@ -276,38 +279,12 @@ object HdrFusionProcessor {
             lumaBuf[i] = 0.299f * r + 0.587f * g + 0.114f * b
         }
 
-        // Fast luminance micro-contrast sharpening (3x3 unsharp mask with noise gate)
-        val sharpAmount = 0.28f
-        val noiseThreshold = 0.015f
-        for (y in 0 until height) {
-            val row = y * width
-            val prevRow = max(0, y - 1) * width
-            val nextRow = min(height - 1, y + 1) * width
-            for (x in 0 until width) {
-                val idx = row + x
-                val left = max(0, x - 1)
-                val right = min(width - 1, x + 1)
-
-                val centerL = lumaBuf[idx]
-                val blurL = (
-                    lumaBuf[prevRow + x] +
-                        lumaBuf[nextRow + x] +
-                        lumaBuf[row + left] +
-                        lumaBuf[row + right]
-                    ) * 0.25f
-
-                val detail = centerL - blurL
-                val delta = if (abs(detail) > noiseThreshold) {
-                    (detail * sharpAmount).coerceIn(-0.08f, 0.08f)
-                } else {
-                    0f
-                }
-
-                val rr = ((rBuf[idx] + delta).coerceIn(0f, 1f) * 255f).roundToInt()
-                val gg = ((gBuf[idx] + delta).coerceIn(0f, 1f) * 255f).roundToInt()
-                val bb = ((bBuf[idx] + delta).coerceIn(0f, 1f) * 255f).roundToInt()
-                out[idx] = (0xFF shl 24) or (rr shl 16) or (gg shl 8) or bb
-            }
+        // Write clean, halo-free fused pixels directly (optical micro-texture is handled once in AiPhotoEngine)
+        for (i in 0 until count) {
+            val rr = (rBuf[i].coerceIn(0f, 1f) * 255f).roundToInt()
+            val gg = (gBuf[i].coerceIn(0f, 1f) * 255f).roundToInt()
+            val bb = (bBuf[i].coerceIn(0f, 1f) * 255f).roundToInt()
+            out[i] = (0xFF shl 24) or (rr shl 16) or (gg shl 8) or bb
         }
     }
 

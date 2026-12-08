@@ -77,10 +77,13 @@ object ResolutionSelector {
         }.ifEmpty { previewSizes }
 
         val aspectMatches = bounded.filter {
-            abs(it.aspectRatio - targetRatio) <= 0.06
+            abs(it.aspectRatio - targetRatio) <= 0.04
         }
         if (aspectMatches.isNotEmpty()) {
-            return aspectMatches.maxBy { it.area }
+            val notLargerThanTarget = aspectMatches.filter {
+                it.width <= targetSize.width && it.height <= targetSize.height
+            }
+            return (notLargerThanTarget.ifEmpty { aspectMatches }).maxBy { it.area }
         }
 
         // Closest aspect ratio first, then largest area within cap

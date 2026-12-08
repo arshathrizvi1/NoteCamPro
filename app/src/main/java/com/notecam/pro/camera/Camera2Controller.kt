@@ -60,18 +60,30 @@ interface CameraControllerListener {
     fun onError(message: String)
 }
 
+interface VideoEncoderBridge {
+    fun startEncoder(
+        recorderSurface: Surface,
+        videoWidth: Int,
+        videoHeight: Int,
+        sensorOrientation: Int,
+        flipHorizontal: Boolean
+    ): Boolean
+
+    fun setEncoderPaused(paused: Boolean)
+    fun stopEncoder()
+}
+
 /**
- * Low-latency Camera2 controller v2.0 engineered for Redmi Note 14 (HyperOS / MediaTek):
- * - Feeds OpenGL ES 2.0 SurfaceTexture for live 60fps iPhone Vivid & Photographic Styles
- * - Pre-capture AF convergence wait so every photo is tack-sharp
- * - 3-Frame Zero-Shutter-Lag Smart Photo Stacking + On-Device AI Enhancement Engine
- * - 3-Frame Exposure-Bracketed HDR+ Fusion & 4-Frame Night Stacking
- * - High-Bitrate 4K / 1080p60 HEVC & 10-bit HLG10 Video
+ * Low-latency Camera2 controller v4.0 engineered for Redmi Note 14 (HyperOS / MediaTek):
+ * - Pure EGL14 Dual-Surface Cinema Engine (live 60fps iPhone Styles + zero-stretch graded video)
+ * - Hardware ISP anti-halo tuning (EDGE_MODE_OFF + ABERRATION_HQ + ANTIBANDING_AUTO)
+ * - Native OpenCV 4.10.0 AlignMTB + Mertens Laplacian Pyramid HDR+ + Guided Photonic Engine
+ * - High-Bitrate 4K / 1080p60 HEVC & 10-bit HLG10 Video with CAMCORDER stereo AAC audio
  */
 class Camera2Controller(
     private val context: Context,
-    private val previewSurfaceProvider: () -> Surface?,
-    private val previewBufferConfigurer: (width: Int, height: Int, sensorOrientation: Int) -> Unit,
+    private val previewSurfaceFactory: (width: Int, height: Int, sensorOrientation: Int) -> Surface?,
+    private val videoEncoderBridge: VideoEncoderBridge?,
     private val listener: CameraControllerListener
 ) {
     private val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
@@ -133,9 +145,11 @@ class Camera2Controller(
     // Video recording state
     private var mediaRecorder: MediaRecorder? = null
     private var pendingVideoTarget: PendingVideoTarget? = null
+    private var activePreviewSize: Dims = Dims(1440, 1080)
     private var activeVideoSize: Dims = Dims(1920, 1080)
     private var activeVideoFpsRange: Pair<Int, Int> = Pair(30, 30)
     private var isHdr10VideoActive: Boolean = false
+    private var isEglVideoRecording: Boolean = false
 
     @Volatile
     var isRecording: Boolean = false
@@ -328,14 +342,11 @@ class Camera2Controller(
             val builder = previewRequestBuilder ?: return@post
             val activeArray = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return@post
 
-            val cropRect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                SensorRect(activeArray.left, activeArray.top, activeArray.right, activeArray.bottom)
-            } else {
-                FocusCoordinateMapper.computeZoomCropRegion(
-                    SensorRect(activeArray.left, activeArray.top, activeArray.right, activeArray.bottom),
-                    currentZoomRatio
-                )
-            }
+            // Always map touch through the active zoomed crop region so tap-to-focus stays exact at 2x–10x zoom!
+            val cropRect = FocusCoordinateMapper.computeZoomCropRegion(
+                SensorRect(activeArray.left, activeArray.top, activeArray.right, activeArray.bottom),
+                currentZoomRatio
+            )
 
             val mapped = FocusCoordinateMapper.mapTapToSensorRegion(
                 touchX = touchX,
@@ -424,9 +435,9 @@ class Camera2Controller(
         val device = cameraDevice ?: return
         val lens = activeLens ?: return
         val handler = bgHandler ?: return
-        val previewSurface = previewSurfaceProvider()
-        if (previewSurface == null || !previewSurface.isValid) return
 
+        try { captureSession?.stopRepeating() } catch (_: Exception) {}
+        try { captureSession?.abortCaptures() } catch (_: Exception) {}
         try { captureSession?.close() } catch (_: Exception) {}
         captureSession = null
 
@@ -449,7 +460,7 @@ class Camera2Controller(
             targetCaptureSize = resolvedVideo
             if (!exactMatch && currentSettings.videoResolution == VideoResolutionOption.UHD_4K) {
                 postMain {
-                    listener.onStatusMessage("Chipset caps video at ${resolvedVideo.height}p — High-Bitrate ${currentSettings.videoCodec.shortLabel} active")
+                    listener.onStatusMessage("Chipset caps video at ${resolvedVideo.height}p — High-Bitrate ${currentSettings.videoCodec.shortLabel} Cinema active")
                 }
             }
         } else {
@@ -461,13 +472,28 @@ class Camera2Controller(
             )
         }
 
+        val maxPreviewLong = if (isVideoMode && currentSettings.enableCinemaGpuVideo && !useHdr10) {
+            maxOf(1920, targetCaptureSize.width)
+        } else {
+            1920
+        }
+        val maxPreviewShort = if (isVideoMode && currentSettings.enableCinemaGpuVideo && !useHdr10) {
+            maxOf(1080, targetCaptureSize.height)
+        } else {
+            1080
+        }
+
         val previewSize = ResolutionSelector.choosePreviewSize(
             previewSizes = lens.previewSizes,
-            targetSize = targetCaptureSize
+            targetSize = targetCaptureSize,
+            maxLongEdge = maxPreviewLong,
+            maxShortEdge = maxPreviewShort
         )
+        activePreviewSize = previewSize
 
-        // Configure SurfaceTexture buffer size synchronously BEFORE createCaptureSession so frame 1 is never stretched!
-        previewBufferConfigurer(previewSize.width, previewSize.height, lens.sensorOrientation)
+        // Acquire a guaranteed size-matched Surface (recreates SurfaceTexture whenever dimensions change!)
+        val previewSurface = previewSurfaceFactory(previewSize.width, previewSize.height, lens.sensorOrientation)
+        if (previewSurface == null || !previewSurface.isValid) return
 
         postMain {
             listener.onPreviewSizeChosen(previewSize, targetCaptureSize)
@@ -777,29 +803,59 @@ class Camera2Controller(
             )
         }
 
+        // Eliminate 50Hz/60Hz indoor LED/fluorescent rolling flicker bands in video & photos
+        setIfSupported(
+            builder,
+            CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,
+            CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_AUTO,
+            lens.antibandingModes
+        )
+        // Eliminate purple/green chromatic aberration borders along high-contrast edges
+        setIfSupported(
+            builder,
+            CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
+            CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY,
+            lens.aberrationModes
+        )
+        setIfSupported(builder, CaptureRequest.SHADING_MODE, CaptureRequest.SHADING_MODE_HIGH_QUALITY, lens.shadingModes)
+        setIfSupported(builder, CaptureRequest.HOT_PIXEL_MODE, CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY, lens.hotPixelModes)
+
         if (isStillCapture) {
-            setIfSupported(builder, CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_HIGH_QUALITY, lens.edgeModes)
+            // CRITICAL ANTI-HALO FIX: Disable harsh MediaTek ISP edge ringing ("border sharp")!
+            val disablePhotoEdge = s.sharpnessProfile.disableIspEdgeInPhoto &&
+                (s.enableAiEngine || s.mode == CameraMode.HDR_PLUS || s.mode == CameraMode.NIGHT)
+            val targetPhotoEdge = when {
+                disablePhotoEdge && lens.edgeModes.contains(CaptureRequest.EDGE_MODE_OFF) ->
+                    CaptureRequest.EDGE_MODE_OFF
+                lens.edgeModes.contains(CaptureRequest.EDGE_MODE_FAST) ->
+                    CaptureRequest.EDGE_MODE_FAST
+                else -> CaptureRequest.EDGE_MODE_HIGH_QUALITY
+            }
+            setIfSupported(builder, CaptureRequest.EDGE_MODE, targetPhotoEdge, lens.edgeModes)
             setIfSupported(
                 builder,
                 CaptureRequest.NOISE_REDUCTION_MODE,
                 CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY,
                 lens.noiseReductionModes
             )
-            setIfSupported(
-                builder,
-                CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
-                CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY,
-                lens.aberrationModes
-            )
-            setIfSupported(builder, CaptureRequest.SHADING_MODE, CaptureRequest.SHADING_MODE_HIGH_QUALITY, lens.shadingModes)
-            setIfSupported(
-                builder,
-                CaptureRequest.HOT_PIXEL_MODE,
-                CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY,
-                lens.hotPixelModes
-            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                setIfSupported(
+                    builder,
+                    CaptureRequest.DISTORTION_CORRECTION_MODE,
+                    CaptureRequest.DISTORTION_CORRECTION_MODE_HIGH_QUALITY,
+                    lens.distortionCorrectionModes
+                )
+            }
         } else {
-            setIfSupported(builder, CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_FAST, lens.edgeModes)
+            // CRITICAL VIDEO ANTI-HALO FIX: Disable MediaTek ISP digital edge outlining in Video/Preview!
+            val targetVideoEdge = when {
+                s.sharpnessProfile.disableIspEdgeInVideo && lens.edgeModes.contains(CaptureRequest.EDGE_MODE_OFF) ->
+                    CaptureRequest.EDGE_MODE_OFF
+                lens.edgeModes.contains(CaptureRequest.EDGE_MODE_ZERO_SHUTTER_LAG) ->
+                    CaptureRequest.EDGE_MODE_ZERO_SHUTTER_LAG
+                else -> CaptureRequest.EDGE_MODE_FAST
+            }
+            setIfSupported(builder, CaptureRequest.EDGE_MODE, targetVideoEdge, lens.edgeModes)
             setIfSupported(
                 builder,
                 CaptureRequest.NOISE_REDUCTION_MODE,
@@ -1164,7 +1220,7 @@ class Camera2Controller(
                 val suffix: String
                 when {
                     mode == CameraMode.HDR_PLUS && frames.size >= 3 -> {
-                        postMain { listener.onProcessingStateChanged(true, "AI HDR+ Fusion...") }
+                        postMain { listener.onProcessingStateChanged(true, "OpenCV Align + Mertens HDR+...") }
                         baseMergedBytes = HdrFusionProcessor.fuseJpegBrackets(
                             underBytes = frames[0],
                             midBytes = frames[1],
@@ -1174,7 +1230,7 @@ class Camera2Controller(
                         suffix = "_HDR"
                     }
                     mode == CameraMode.NIGHT && frames.size >= 2 -> {
-                        postMain { listener.onProcessingStateChanged(true, "AI Night Denoising...") }
+                        postMain { listener.onProcessingStateChanged(true, "OpenCV 4-Frame Night Denoise...") }
                         baseMergedBytes = NightStackProcessor.stackJpegBurst(
                             frames = frames,
                             jpegQuality = 100,
@@ -1183,7 +1239,7 @@ class Camera2Controller(
                         suffix = "_NIGHT"
                     }
                     wasMultiFramePhoto && frames.size >= 2 -> {
-                        postMain { listener.onProcessingStateChanged(true, "AI Enhancing (${s.photoFilter.displayName})...") }
+                        postMain { listener.onProcessingStateChanged(true, "Photonic Engine (${s.photoFilter.displayName})...") }
                         baseMergedBytes = NightStackProcessor.stackJpegBurst(
                             frames = frames,
                             jpegQuality = 100,
@@ -1200,7 +1256,7 @@ class Camera2Controller(
                     }
                 }
 
-                // Step 2: Single-pass Upright Rotation + Mirror + Exact Aspect Crop + AI Engine + iPhone Filter
+                // Step 2: Single-pass Upright Rotation + Mirror + Exact Aspect Crop + Halo-Free Guided Photonic Engine
                 val (finalBytes, detectedScene) = AiPhotoEngine.enhanceJpeg(
                     jpegBytes = baseMergedBytes,
                     rotationDegrees = rotationDegrees,
@@ -1208,6 +1264,7 @@ class Camera2Controller(
                     targetAspect = s.aspectRatio,
                     enableAi = s.enableAiEngine,
                     aiStrength = s.aiStrength,
+                    sharpnessProfile = s.sharpnessProfile,
                     filter = s.photoFilter,
                     filterIntensity = filterIntensity,
                     jpegQuality = s.jpegQuality
@@ -1288,7 +1345,7 @@ class Camera2Controller(
     }
 
     // ═══════════════════════════════════════════════════════════════
-    // VIDEO RECORDING (4K UHD / 1080p60 / 10-BIT HLG10 / HIGH BITRATE)
+    // VIDEO RECORDING (EGL14 ZERO-STRETCH CINEMA GPU + DIRECT HLG10/4K)
     // ═══════════════════════════════════════════════════════════════
 
     fun startVideoRecording() {
@@ -1297,10 +1354,96 @@ class Camera2Controller(
             if (isRecording) return@post
             val device = cameraDevice ?: return@post
             val lens = activeLens ?: return@post
-            val previewSurface = previewSurfaceProvider()
+
+            val useHdr10 = shouldUseHdr10ForVideo()
+            val canUseEglCinema = videoEncoderBridge != null &&
+                currentSettings.enableCinemaGpuVideo &&
+                !useHdr10 &&
+                captureSession != null &&
+                activePreviewSize.width >= activeVideoSize.width &&
+                activePreviewSize.height >= activeVideoSize.height
+
+            if (canUseEglCinema) {
+                if (startEglCinemaRecording(lens)) return@post
+            }
+
+            // Fallback / Direct Hardware Path (10-bit HLG10 or 4K when SurfaceTexture caps at 1080p)
+            val matchingPreview = ResolutionSelector.choosePreviewSize(
+                previewSizes = lens.previewSizes,
+                targetSize = activeVideoSize
+            )
+            activePreviewSize = matchingPreview
+            try { captureSession?.stopRepeating() } catch (_: Exception) {}
+            try { captureSession?.close() } catch (_: Exception) {}
+            captureSession = null
+
+            val previewSurface = previewSurfaceFactory(
+                matchingPreview.width,
+                matchingPreview.height,
+                lens.sensorOrientation
+            )
             if (previewSurface == null || !previewSurface.isValid) return@post
 
-            startVideoRecordingAttempt(device, lens, previewSurface, handler, tryHdr10 = shouldUseHdr10ForVideo())
+            startVideoRecordingAttempt(device, lens, previewSurface, handler, tryHdr10 = useHdr10)
+        }
+    }
+
+    /**
+     * Zero-lag, zero-stretch EGL14 Cinema Video Recording:
+     * Renders every camera frame through our calibrated ACES Filmic + iPhone Styles GPU shader
+     * straight into MediaRecorder's hardware encoder Surface with exact nanosecond PTS sync
+     * and ZERO Camera2 session restart flicker!
+     */
+    private fun startEglCinemaRecording(lens: CameraLensInfo): Boolean {
+        val bridge = videoEncoderBridge ?: return false
+        val target = MediaStoreSaver.createVideoTarget(context) ?: return false
+        val videoSize = activeVideoSize
+        val videoFps = activeVideoFpsRange.second.coerceAtLeast(30)
+        val safeBitrate = computeSafeBitrate(videoSize, currentSettings.videoBitrate.bps)
+        val orientationHint = PreviewTransformCalculator.computeEglVideoOrientationHint(deviceOrientationDegrees)
+
+        val recorder = prepareMediaRecorderWithAudioFallback(
+            target = target,
+            videoSize = videoSize,
+            videoFps = videoFps,
+            safeBitrate = safeBitrate,
+            orientationHint = orientationHint,
+            tryHdr10 = false
+        ) ?: run {
+            MediaStoreSaver.finalizeVideoTarget(context, target, succeeded = false)
+            return false
+        }
+
+        val flipHorizontal = lens.isFrontFacing && !currentSettings.mirrorFrontCamera
+        val attached = bridge.startEncoder(
+            recorderSurface = recorder.surface,
+            videoWidth = videoSize.width,
+            videoHeight = videoSize.height,
+            sensorOrientation = lens.sensorOrientation,
+            flipHorizontal = flipHorizontal
+        )
+        if (!attached) {
+            try { recorder.release() } catch (_: Exception) {}
+            MediaStoreSaver.finalizeVideoTarget(context, target, succeeded = false)
+            return false
+        }
+
+        return try {
+            recorder.start()
+            mediaRecorder = recorder
+            pendingVideoTarget = target
+            isEglVideoRecording = true
+            isRecording = true
+            isRecordingPaused = false
+            isHdr10VideoActive = false
+            recordingStartTimestampMs = System.currentTimeMillis()
+            postMain { listener.onRecordingStateChanged(isRecording = true, isPaused = false) }
+            true
+        } catch (_: Exception) {
+            bridge.stopEncoder()
+            try { recorder.release() } catch (_: Exception) {}
+            MediaStoreSaver.finalizeVideoTarget(context, target, succeeded = false)
+            false
         }
     }
 
@@ -1318,13 +1461,6 @@ class Camera2Controller(
         }
         pendingVideoTarget = target
 
-        val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            MediaRecorder(context)
-        } else {
-            @Suppress("DEPRECATION")
-            MediaRecorder()
-        }
-
         val orientationHint = ResolutionSelector.computeJpegOrientation(
             sensorOrientation = lens.sensorOrientation,
             deviceOrientationDegrees = deviceOrientationDegrees,
@@ -1333,64 +1469,23 @@ class Camera2Controller(
 
         val videoSize = activeVideoSize
         val videoFps = activeVideoFpsRange.second.coerceAtLeast(30)
-        val rawBitrate = currentSettings.videoBitrate.bps
-        val safeBitrate = when {
-            videoSize.height <= 720 -> rawBitrate.coerceAtMost(20_000_000)
-            videoSize.height <= 1080 -> rawBitrate.coerceAtMost(50_000_000)
-            else -> rawBitrate
-        }
+        val safeBitrate = computeSafeBitrate(videoSize, currentSettings.videoBitrate.bps)
 
-        val hasAudioPermission = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-
-        try {
-            if (hasAudioPermission) {
-                recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
-            }
-            recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE)
-            recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-
-            if (target.pfd != null) {
-                recorder.setOutputFile(target.pfd.fileDescriptor)
-            } else if (target.legacyFile != null) {
-                recorder.setOutputFile(target.legacyFile.absolutePath)
-            }
-
-            recorder.setVideoEncodingBitRate(safeBitrate)
-            recorder.setVideoFrameRate(videoFps)
-            recorder.setVideoSize(videoSize.width, videoSize.height)
-
-            val videoEncoder = if (currentSettings.videoCodec == VideoCodecOption.HEVC_H265) {
-                MediaRecorder.VideoEncoder.HEVC
-            } else {
-                MediaRecorder.VideoEncoder.H264
-            }
-            recorder.setVideoEncoder(videoEncoder)
-
-            if (tryHdr10 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                recorder.setVideoEncodingProfileLevel(
-                    MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10,
-                    MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel41
-                )
-            }
-
-            if (hasAudioPermission) {
-                recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                recorder.setAudioEncodingBitRate(192_000)
-                recorder.setAudioSamplingRate(48_000)
-            }
-            recorder.setOrientationHint(orientationHint)
-            recorder.prepare()
-        } catch (e: Exception) {
-            recorder.release()
+        val recorder = prepareMediaRecorderWithAudioFallback(
+            target = target,
+            videoSize = videoSize,
+            videoFps = videoFps,
+            safeBitrate = safeBitrate,
+            orientationHint = orientationHint,
+            tryHdr10 = tryHdr10
+        )
+        if (recorder == null) {
             MediaStoreSaver.finalizeVideoTarget(context, target, succeeded = false)
             pendingVideoTarget = null
             if (tryHdr10) {
                 startVideoRecordingAttempt(device, lens, previewSurface, handler, tryHdr10 = false)
             } else {
-                postMain { listener.onError("Video encoder setup failed: ${e.message}") }
+                postMain { listener.onError("Video encoder setup failed at ${videoSize} ${videoFps}fps.") }
             }
             return
         }
@@ -1413,6 +1508,7 @@ class Camera2Controller(
                     session.setRepeatingRequest(builder.build(), previewCallback, handler)
 
                     recorder.start()
+                    isEglVideoRecording = false
                     isRecording = true
                     isRecordingPaused = false
                     isHdr10VideoActive = tryHdr10
@@ -1472,6 +1568,89 @@ class Camera2Controller(
         }
     }
 
+    private fun computeSafeBitrate(videoSize: Dims, requestedBps: Int): Int = when {
+        videoSize.height <= 720 -> requestedBps.coerceAtMost(20_000_000)
+        videoSize.height <= 1080 -> requestedBps.coerceAtMost(50_000_000)
+        else -> requestedBps
+    }
+
+    private fun prepareMediaRecorderWithAudioFallback(
+        target: PendingVideoTarget,
+        videoSize: Dims,
+        videoFps: Int,
+        safeBitrate: Int,
+        orientationHint: Int,
+        tryHdr10: Boolean
+    ): MediaRecorder? {
+        val hasAudio = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+
+        // Prefer CAMCORDER stereo directional camera mics (256kbps 48kHz), fallback cleanly to MIC mono
+        val audioConfigs = if (hasAudio) {
+            listOf(
+                Triple(MediaRecorder.AudioSource.CAMCORDER, 2, 256_000),
+                Triple(MediaRecorder.AudioSource.MIC, 1, 192_000)
+            )
+        } else {
+            listOf(Triple(-1, 0, 0))
+        }
+
+        for ((audioSource, channels, audioBitrate) in audioConfigs) {
+            val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                MediaRecorder(context)
+            } else {
+                @Suppress("DEPRECATION")
+                MediaRecorder()
+            }
+            try {
+                if (audioSource >= 0) {
+                    recorder.setAudioSource(audioSource)
+                }
+                recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE)
+                recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+
+                if (target.pfd != null) {
+                    recorder.setOutputFile(target.pfd.fileDescriptor)
+                } else if (target.legacyFile != null) {
+                    recorder.setOutputFile(target.legacyFile.absolutePath)
+                }
+
+                recorder.setVideoEncodingBitRate(safeBitrate)
+                recorder.setVideoFrameRate(videoFps)
+                recorder.setVideoSize(videoSize.width, videoSize.height)
+
+                val videoEncoder = if (currentSettings.videoCodec == VideoCodecOption.HEVC_H265) {
+                    MediaRecorder.VideoEncoder.HEVC
+                } else {
+                    MediaRecorder.VideoEncoder.H264
+                }
+                recorder.setVideoEncoder(videoEncoder)
+
+                if (tryHdr10 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    recorder.setVideoEncodingProfileLevel(
+                        MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10,
+                        MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel41
+                    )
+                }
+
+                if (audioSource >= 0) {
+                    recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                    recorder.setAudioChannels(channels)
+                    recorder.setAudioEncodingBitRate(audioBitrate)
+                    recorder.setAudioSamplingRate(48_000)
+                }
+                recorder.setOrientationHint(orientationHint)
+                recorder.prepare()
+                return recorder
+            } catch (_: Exception) {
+                try { recorder.release() } catch (_: Exception) {}
+            }
+        }
+        return null
+    }
+
     fun togglePauseVideoRecording() {
         val handler = bgHandler ?: return
         handler.post {
@@ -1481,7 +1660,9 @@ class Camera2Controller(
                 if (isRecordingPaused) {
                     rec.resume()
                     isRecordingPaused = false
+                    if (isEglVideoRecording) videoEncoderBridge?.setEncoderPaused(false)
                 } else {
+                    if (isEglVideoRecording) videoEncoderBridge?.setEncoderPaused(true)
                     rec.pause()
                     isRecordingPaused = true
                 }
@@ -1502,14 +1683,21 @@ class Camera2Controller(
     private fun stopVideoRecordingInternal(restartPreview: Boolean) {
         val rec = mediaRecorder
         val target = pendingVideoTarget
+        val wasEgl = isEglVideoRecording
         val durationMs = System.currentTimeMillis() - recordingStartTimestampMs
         isRecording = false
         isRecordingPaused = false
+        isEglVideoRecording = false
         mediaRecorder = null
         pendingVideoTarget = null
 
         var succeeded = false
-        try { captureSession?.stopRepeating() } catch (_: Exception) {}
+        if (wasEgl) {
+            // Detach EGL encoder surface BEFORE MediaRecorder.stop() — keeps viewfinder running zero-flash!
+            videoEncoderBridge?.stopEncoder()
+        } else {
+            try { captureSession?.stopRepeating() } catch (_: Exception) {}
+        }
 
         if (rec != null) {
             try {
@@ -1526,7 +1714,10 @@ class Camera2Controller(
         if (target != null) {
             MediaStoreSaver.finalizeVideoTarget(context, target, succeeded = succeeded)
             if (succeeded) {
-                val summary = "Video Saved (${activeVideoSize.height}p ${activeVideoFpsRange.second}fps)"
+                val styleTag = if (wasEgl && currentSettings.photoFilter != PhotoStyleFilter.ORIGINAL) {
+                    " · ${currentSettings.photoFilter.shortBadge}"
+                } else ""
+                val summary = "Video Saved (${activeVideoSize.height}p ${activeVideoFpsRange.second}fps$styleTag)"
                 postMain { listener.onMediaSaved(target.uri, isVideo = true, summary = summary) }
             } else {
                 postMain { listener.onStatusMessage("Recording too short — discarded") }
@@ -1535,7 +1726,7 @@ class Camera2Controller(
 
         postMain { listener.onRecordingStateChanged(isRecording = false, isPaused = false) }
 
-        if (restartPreview && cameraDevice != null) {
+        if (!wasEgl && restartPreview && cameraDevice != null) {
             createPreviewSessionInternal(useHdr10 = shouldUseHdr10ForVideo())
         }
     }

@@ -45,17 +45,17 @@ class AiPhotoEngineTest {
             enableAi = true,
             aiStrength = AiEnhanceStrength.BALANCED,
             filter = PhotoStyleFilter.IPHONE_VIVID,
-            filterIntensity = 0.90f
+            filterIntensity = 0.90f,
+            sharpnessProfile = SharpnessProfile.NATURAL_SOFT
         )
 
         val newSkyChroma = chroma(pixels[4 * w + 16])
         val newSkinChroma = chroma(pixels[24 * w + 16])
 
-        assertTrue("Expected iPhone Vivid to noticeably boost sky vibrancy ($origSkyChroma -> $newSkyChroma)", newSkyChroma > origSkyChroma + 18)
-        // Skin tone should not be over-saturated proportionally as strongly as sky
+        assertTrue("Expected iPhone Vivid to noticeably boost sky vibrancy ($origSkyChroma -> $newSkyChroma)", newSkyChroma > origSkyChroma + 10)
         val skyRatio = newSkyChroma.toDouble() / origSkyChroma.toDouble()
         val skinRatio = newSkinChroma.toDouble() / origSkinChroma.toDouble()
-        assertTrue("Expected skin protection ratio ($skinRatio) < sky vibrancy ratio ($skyRatio)", skinRatio < skyRatio)
+        assertTrue("Expected strong skin protection ratio ($skinRatio) < sky vibrancy ratio ($skyRatio)", skinRatio < skyRatio)
     }
 
     @Test
@@ -76,27 +76,27 @@ class AiPhotoEngineTest {
             height = h,
             enableAi = true,
             aiStrength = AiEnhanceStrength.BALANCED,
-            filter = PhotoStyleFilter.ORIGINAL,
-            filterIntensity = 0f
+            filter = PhotoStyleFilter.IPHONE_NATURAL,
+            filterIntensity = 0.80f,
+            sharpnessProfile = SharpnessProfile.NATURAL_SOFT
         )
 
         assertEquals(AiSceneType.BACKLIT, analysis.scene)
         val liftedShadow = luma(pixels[26 * w + 16])
         val recoveredHigh = luma(pixels[4 * w + 16])
         assertTrue("Expected dark shadow lifted > 36, got $liftedShadow", liftedShadow > 36.0)
-        assertTrue("Expected bright highlight kept below hard clip (255), got $recoveredHigh", recoveredHigh < 252.0)
+        assertTrue("Expected bright highlight kept creamy below hard clip (255), got $recoveredHigh", recoveredHigh < 248.0)
     }
 
     @Test
-    fun aiSuperDetail_increasesEdgeContrastOnTexturedDetail() {
-        val w = 24
-        val h = 24
+    fun antiHaloGuard_preventsBorderRingingOnHighContrastStepEdge() {
+        val w = 48
+        val h = 32
+        // High-contrast dark-to-bright object border (like dark hair or roofline against bright sky)
         val pixels = IntArray(w * h) { i ->
             val x = i % w
-            // Crisp vertical step edge in middle: 100 on left, 145 on right
-            if (x < w / 2) rgb(100, 100, 100) else rgb(145, 145, 145)
+            if (x < w / 2) rgb(28, 28, 28) else rgb(225, 225, 225)
         }
-        val origEdgeDiff = luma(pixels[12 * w + 12]) - luma(pixels[12 * w + 11])
 
         AiPhotoEngine.enhancePixelsInPlace(
             pixels = pixels,
@@ -104,15 +104,82 @@ class AiPhotoEngineTest {
             height = h,
             enableAi = true,
             aiStrength = AiEnhanceStrength.ULTRA,
-            filter = PhotoStyleFilter.ORIGINAL,
-            filterIntensity = 0f
+            filter = PhotoStyleFilter.IPHONE_VIVID,
+            filterIntensity = 1.0f,
+            sharpnessProfile = SharpnessProfile.NATURAL_SOFT
         )
 
-        val sharpenedEdgeDiff = luma(pixels[12 * w + 12]) - luma(pixels[12 * w + 11])
+        val midY = h / 2
+        val darkInterior = luma(pixels[midY * w + 6])
+        val darkAtBorder = luma(pixels[midY * w + (w / 2 - 1)])
+        val brightAtBorder = luma(pixels[midY * w + (w / 2)])
+        val brightInterior = luma(pixels[midY * w + (w - 6)])
+
+        // Zero white halo overshoot on bright side of border AND zero dark trench on dark side!
         assertTrue(
-            "Expected AI super-detail to sharpen edge step ($origEdgeDiff -> $sharpenedEdgeDiff)",
-            sharpenedEdgeDiff > origEdgeDiff + 6.0
+            "Bright border ($brightAtBorder) must NOT overshoot interior ($brightInterior) with white halo",
+            brightAtBorder <= brightInterior + 3.0
         )
+        assertTrue(
+            "Dark border ($darkAtBorder) must NOT dip into black ringing trench below interior ($darkInterior)",
+            darkAtBorder >= darkInterior - 3.0
+        )
+    }
+
+    @Test
+    fun activeHaloSuppression_dampsPreExistingIspBorderRinging() {
+        val w = 24
+        val h = 24
+        val pixels = IntArray(w * h) { i ->
+            val x = i % w
+            when {
+                x < 12 -> rgb(30, 30, 30)
+                x == 12 -> rgb(245, 245, 245) // Simulated harsh MediaTek ISP white border halo spike!
+                else -> rgb(195, 195, 195)
+            }
+        }
+        val origSpikeExcess = luma(pixels[12 * w + 12]) - luma(pixels[12 * w + 16])
+
+        AiPhotoEngine.enhancePixelsInPlace(
+            pixels = pixels,
+            width = w,
+            height = h,
+            enableAi = false,
+            aiStrength = AiEnhanceStrength.NATURAL,
+            filter = PhotoStyleFilter.ORIGINAL,
+            filterIntensity = 0f,
+            sharpnessProfile = SharpnessProfile.NATURAL_SOFT
+        )
+
+        val dampedSpikeExcess = luma(pixels[12 * w + 12]) - luma(pixels[12 * w + 16])
+        assertTrue(
+            "Expected Natural Soft anti-halo damping to reduce ISP edge spike ($origSpikeExcess -> $dampedSpikeExcess)",
+            dampedSpikeExcess < origSpikeExcess - 8.0
+        )
+    }
+
+    @Test
+    fun guidedIlluminationMap_preservesSharpEdgeWithoutWideBlurHalo() {
+        val w = 64
+        val h = 32
+        val pixels = IntArray(w * h) { i ->
+            if ((i % w) < w / 2) rgb(20, 20, 20) else rgb(235, 235, 235)
+        }
+        val map = AiPhotoEngine.buildGuidedIlluminationMap(pixels, w, h, w, h)
+        val darkNearEdge = map[16 * w + (w / 2 - 2)]
+        val brightNearEdge = map[16 * w + (w / 2 + 2)]
+        assertTrue("Expected guided base dark side near edge to stay dark (< 0.25), got $darkNearEdge", darkNearEdge < 0.25f)
+        assertTrue("Expected guided base bright side near edge to stay bright (> 0.75), got $brightNearEdge", brightNearEdge > 0.75f)
+    }
+
+    @Test
+    fun filmicShoulder_preservesMidtonesAndRollsOffHighlightsSmoothly() {
+        assertEquals(0.50f, AiPhotoEngine.applyFilmicShoulder(0.50f, 0.8f), 0.001f)
+        assertEquals(0.75f, AiPhotoEngine.applyFilmicShoulder(0.75f, 0.8f), 0.001f)
+        val rolled95 = AiPhotoEngine.applyFilmicShoulder(0.95f, 0.8f)
+        val rolled100 = AiPhotoEngine.applyFilmicShoulder(1.0f, 0.8f)
+        assertTrue("Expected soft highlight roll-off at 0.95 (< 0.95), got $rolled95", rolled95 < 0.95f && rolled95 > 0.82f)
+        assertTrue("Expected monotonic shoulder ($rolled95 < $rolled100 < 0.98)", rolled100 > rolled95 && rolled100 < 0.98f)
     }
 
     @Test

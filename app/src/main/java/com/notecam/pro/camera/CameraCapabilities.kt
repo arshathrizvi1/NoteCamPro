@@ -57,7 +57,9 @@ data class CameraLensInfo(
     val noiseReductionModes: IntArray,
     val aberrationModes: IntArray,
     val shadingModes: IntArray,
-    val hotPixelModes: IntArray
+    val hotPixelModes: IntArray,
+    val antibandingModes: IntArray = IntArray(0),
+    val distortionCorrectionModes: IntArray = IntArray(0)
 ) {
     val maxPhotoSize: Dims get() = (hiResPhotoSizes + photoSizes).maxByOrNull { it.area } ?: Dims(1920, 1080)
     val maxVideoSize: Dims get() = videoSizes.maxByOrNull { it.area } ?: Dims(1920, 1080)
@@ -68,10 +70,13 @@ data class DeviceCameraProfile(
     val frontLens: CameraLensInfo?,
     val primaryBackLens: CameraLensInfo?
 ) {
-    fun buildDiagnosticsSummary(): String = buildString {
+    fun buildDiagnosticsSummary(openCvLoaded: Boolean = false): String = buildString {
+        appendLine("NoteCam Pro v4.0 Studio Cinema Engine")
         appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
         appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
         appendLine("Chipset/Board: ${Build.HARDWARE} / ${Build.BOARD}")
+        appendLine("OpenCV C++ NEON Engine: ${if (openCvLoaded) "ACTIVE (AlignMTB + Mertens HDR + Guided Filter)" else "Kotlin Fallback"}")
+        appendLine("EGL14 Cinema Video Pipeline: ACTIVE (Zero-Stretch + Live Styles)")
         appendLine()
         val allLenses = backLenses + listOfNotNull(frontLens)
         if (allLenses.isEmpty()) {
@@ -84,14 +89,15 @@ data class DeviceCameraProfile(
             appendLine("• Optics: ${"%.2f".format(lens.focalLengthMm)}mm  f/${"%.1f".format(lens.aperture)}")
             appendLine("• Max Photo: ${lens.maxPhotoSize} (${"%.1f".format(lens.maxPhotoSize.megapixels)} MP)")
             appendLine("• Max Video: ${lens.maxVideoSize}  |  4K: ${yesNo(lens.supports4kVideo)}  |  60fps: ${yesNo(lens.supports60FpsVideo)}")
-            appendLine("• HDR: Scene HDR ${yesNo(lens.supportsHardwareHdr)}  |  HDR+ 3-Frame: Yes  |  10-bit HLG Video: ${yesNo(lens.supportsHdr10Video)}")
+            appendLine("• Anti-Halo ISP Control (EDGE_OFF): ${yesNo(lens.edgeModes.contains(CameraMetadata.EDGE_MODE_OFF))}")
+            appendLine("• HDR: Multi-Scale Mertens HDR+: Yes  |  10-bit HLG Video: ${yesNo(lens.supportsHdr10Video)}")
             appendLine("• Stabilization: OIS ${yesNo(lens.supportsOis)}  |  EIS ${yesNo(lens.supportsEis)}")
             appendLine("• Pro Features: Manual ISO/Shutter ${yesNo(lens.supportsManualSensor)}  |  Manual Focus ${yesNo(lens.supportsManualFocus)}  |  RAW DNG ${yesNo(lens.supportsRawDng)}")
             appendLine("• Zoom Range: ${"%.1f".format(lens.minZoom)}× – ${"%.1f".format(lens.maxZoom)}×")
             appendLine()
         }
         if (primaryBackLens != null && !primaryBackLens.supports4kVideo) {
-            appendLine("Note: This phone's chipset/Camera2 HAL caps video at ${primaryBackLens.maxVideoSize}. NoteCam Pro automatically unlocks maximum bitrate (up to 50 Mbps HEVC) and 60fps where supported.")
+            appendLine("Note: This phone's chipset/Camera2 HAL caps video at ${primaryBackLens.maxVideoSize}. NoteCam Pro unlocks high-bitrate HEVC + EGL14 zero-stretch Cinema grading + hardware anti-halo ISP tuning.")
         }
     }
 
@@ -255,7 +261,13 @@ object CameraCapabilityInspector {
                     noiseReductionModes = chars.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES) ?: IntArray(0),
                     aberrationModes = chars.get(CameraCharacteristics.COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES) ?: IntArray(0),
                     shadingModes = chars.get(CameraCharacteristics.SHADING_AVAILABLE_MODES) ?: IntArray(0),
-                    hotPixelModes = chars.get(CameraCharacteristics.HOT_PIXEL_AVAILABLE_HOT_PIXEL_MODES) ?: IntArray(0)
+                    hotPixelModes = chars.get(CameraCharacteristics.HOT_PIXEL_AVAILABLE_HOT_PIXEL_MODES) ?: IntArray(0),
+                    antibandingModes = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_ANTIBANDING_MODES) ?: IntArray(0),
+                    distortionCorrectionModes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        chars.get(CameraCharacteristics.DISTORTION_CORRECTION_AVAILABLE_MODES) ?: IntArray(0)
+                    } else {
+                        IntArray(0)
+                    }
                 )
 
                 if (facing == CameraCharacteristics.LENS_FACING_BACK) {

@@ -66,6 +66,9 @@ class ResolutionSelectorTest {
 
         val preview169 = ResolutionSelector.choosePreviewSize(previewSizes, Dims(3840, 2160))
         assertEquals(Dims(1920, 1080), preview169)
+
+        val preview720 = ResolutionSelector.choosePreviewSize(previewSizes, Dims(1280, 720))
+        assertEquals(Dims(1280, 720), preview720)
     }
 
     @Test

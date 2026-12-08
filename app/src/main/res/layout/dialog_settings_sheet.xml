@@ -193,11 +193,18 @@
         </com.google.android.material.chip.ChipGroup>
 
         <com.google.android.material.materialswitch.MaterialSwitch
-            android:id="@+id/switchHdr10Video"
+            android:id="@+id/switchCinemaGpuVideo"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:text="10-bit HLG HDR Video (when HAL supports)"
+            android:text="Cinema GPU Video (Zero-Stretch + Live iPhone Styles)"
+            android:textColor="@color/text_primary" />
+
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/switchHdr10Video"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="10-bit HLG HDR Video (Direct HAL when supported)"
             android:textColor="@color/text_primary" />
 
         <com.google.android.material.materialswitch.MaterialSwitch
@@ -217,7 +224,7 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="AI ENHANCEMENT &amp; PHOTO ENGINE"
+            android:text="OPENCV PHOTONIC ENGINE &amp; ANTI-HALO OPTICS"
             android:textColor="@color/text_secondary"
             android:textSize="11sp"
             android:textStyle="bold" />
@@ -227,14 +234,52 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:text="On-Device AI Engine (Smart HDR, AWB, Super-Detail)"
+            android:text="OpenCV Photonic Engine (Guided HDR, Chroma Denoise)"
             android:textColor="@color/text_primary" />
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:text="AI Detail &amp; Clarity Strength"
+            android:text="Optical Sharpness &amp; Anti-Halo Profile"
+            android:textColor="@color/text_primary"
+            android:textSize="14sp" />
+
+        <com.google.android.material.chip.ChipGroup
+            android:id="@+id/chipGroupSharpness"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            app:selectionRequired="true"
+            app:singleSelection="true">
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipSharpSoft"
+                style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="iPhone Soft" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipSharpBalanced"
+                style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Balanced" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipSharpCrisp"
+                style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Crisp" />
+        </com.google.android.material.chip.ChipGroup>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="Photonic Tone &amp; HDR Strength"
             android:textColor="@color/text_primary"
             android:textSize="14sp" />
 
@@ -265,7 +310,7 @@
                 style="@style/Widget.Material3.Chip.Filter"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Ultra Crisp" />
+                android:text="Studio HDR" />
         </com.google.android.material.chip.ChipGroup>
 
         <com.google.android.material.materialswitch.MaterialSwitch
@@ -415,6 +460,20 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:text="Live Luminance Histogram"
+            android:textColor="@color/text_primary" />
+
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/switchFocusPeaking"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Focus Peaking Highlight (Pro Mode)"
+            android:textColor="@color/text_primary" />
+
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/switchZebraStripes"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Overexposure Zebra Stripes (Display HUD)"
             android:textColor="@color/text_primary" />
 
         <com.google.android.material.materialswitch.MaterialSwitch

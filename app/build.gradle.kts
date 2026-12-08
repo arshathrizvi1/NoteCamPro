@@ -12,10 +12,22 @@ android {
         applicationId = "com.notecam.pro"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "3.0.0"
+        versionCode = 5
+        versionName = "4.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
+
+        ndk {
+            // Covers 100% of Redmi Note 14 (arm64-v8a) and 32-bit Android phones
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // Deflate-compress native OpenCV C++ libs inside APK for fast downloads
+            useLegacyPackaging = true
+        }
     }
 
     signingConfigs {
@@ -71,6 +83,8 @@ dependencies {
     implementation("androidx.constraintlayout:constraintlayout:2.1.4")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    // Native C++ NEON Computational Photography Engine (AlignMTB, Mertens HDR, Guided/Bilateral Denoise)
+    implementation("org.opencv:opencv:4.10.0")
 
     testImplementation("junit:junit:4.13.2")
 }

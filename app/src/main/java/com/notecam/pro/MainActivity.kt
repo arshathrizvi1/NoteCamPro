@@ -11,6 +11,7 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.media.MediaActionSound
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -60,13 +61,16 @@ import com.notecam.pro.camera.GridType
 import com.notecam.pro.camera.LensRole
 import com.notecam.pro.camera.VideoBitrateOption
 import com.notecam.pro.camera.VideoCodecOption
+import com.notecam.pro.camera.VideoEncoderBridge
 import com.notecam.pro.camera.VideoFpsOption
 import com.notecam.pro.camera.VideoResolutionOption
 import com.notecam.pro.camera.WhiteBalanceOption
 import com.notecam.pro.databinding.ActivityMainBinding
 import com.notecam.pro.processing.AiEnhanceStrength
 import com.notecam.pro.processing.AiSceneType
+import com.notecam.pro.processing.OpenCvPhotoEngine
 import com.notecam.pro.processing.PhotoStyleFilter
+import com.notecam.pro.processing.SharpnessProfile
 import com.notecam.pro.ui.CameraGlPreviewView
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -170,6 +174,9 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         settingsStore = CameraSettingsStore(this)
         settings = settingsStore.load()
 
+        // Warm up native OpenCV 4.10.0 ARM64 NEON engine asynchronously for instant first capture
+        thumbExecutor.execute { OpenCvPhotoEngine.isAvailable() }
+
         applyWindowInsets()
         setupSoundAndSensors()
         setupGlViewfinder()
@@ -193,7 +200,7 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         if (settings.enableLevelIndicator && accelSensor != null) {
             sensorManager?.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_UI)
         }
-        binding.glPreviewView.setFilter(settings.photoFilter, settings.filterIntensity / 100f)
+        applyActivePreviewFilterAndOverlays()
         binding.glPreviewView.onResume()
         if (hasCameraPermission() && activePreviewSurface?.isValid == true) {
             openActiveLens(resetZoom = false)
@@ -295,12 +302,39 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
             isFrontActive = currentLens?.isFrontFacing == true
         }
         if (controller == null) {
+            val encoderBridge = object : VideoEncoderBridge {
+                override fun startEncoder(
+                    recorderSurface: Surface,
+                    videoWidth: Int,
+                    videoHeight: Int,
+                    sensorOrientation: Int,
+                    flipHorizontal: Boolean
+                ): Boolean {
+                    return binding.glPreviewView.startVideoEncoder(
+                        recorderSurface = recorderSurface,
+                        videoWidth = videoWidth,
+                        videoHeight = videoHeight,
+                        sensorOrientation = sensorOrientation,
+                        flipHorizontal = flipHorizontal
+                    )
+                }
+
+                override fun setEncoderPaused(paused: Boolean) {
+                    binding.glPreviewView.setVideoEncoderPaused(paused)
+                }
+
+                override fun stopEncoder() {
+                    binding.glPreviewView.stopVideoEncoder()
+                }
+            }
             controller = Camera2Controller(
                 context = this,
-                previewSurfaceProvider = { activePreviewSurface ?: binding.glPreviewView.getActiveSurface() },
-                previewBufferConfigurer = { w, h, sensorOrient ->
-                    binding.glPreviewView.setCameraBufferSizeSync(w, h, sensorOrient)
+                previewSurfaceFactory = { w, h, sensorOrient ->
+                    val fresh = binding.glPreviewView.acquireSurfaceForSize(w, h, sensorOrient)
+                    if (fresh != null) activePreviewSurface = fresh
+                    fresh
                 },
+                videoEncoderBridge = encoderBridge,
                 listener = this
             )
         }
@@ -620,11 +654,25 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         }
     }
 
+    private fun applyActivePreviewFilterAndOverlays() {
+        val videoUsesDirectRaw = settings.mode == CameraMode.VIDEO &&
+            (!settings.enableCinemaGpuVideo || (settings.enableHdr10Video && currentLens?.supportsHdr10Video == true))
+        if (videoUsesDirectRaw) {
+            binding.glPreviewView.setFilter(PhotoStyleFilter.ORIGINAL, 0f)
+        } else {
+            binding.glPreviewView.setFilter(settings.photoFilter, settings.filterIntensity / 100f)
+        }
+        val showPeaking = settings.mode == CameraMode.PRO &&
+            (settings.enableFocusPeaking || settings.manualFocusDistance != null)
+        val showZebra = settings.enableZebraStripes
+        binding.glPreviewView.setProOverlays(focusPeaking = showPeaking, zebraStripes = showZebra)
+    }
+
     private fun selectPhotoFilter(style: PhotoStyleFilter) {
         settings = settings.copy(photoFilter = style)
         settingsStore.save(settings)
         binding.rootLayout.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-        binding.glPreviewView.setFilter(style, settings.filterIntensity / 100f)
+        applyActivePreviewFilterAndOverlays()
         controller?.updateSettings(settings, requiresSessionRebuild = false)
         syncTopBarUi()
         syncFilterDrawerUi()
@@ -633,9 +681,11 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
     }
 
     private fun syncFilterDrawerUi() {
+        val videoDirectRaw = settings.mode == CameraMode.VIDEO &&
+            (!settings.enableCinemaGpuVideo || (settings.enableHdr10Video && currentLens?.supportsHdr10Video == true))
         val hideForOtherPanels = controller?.isRecording == true ||
             settings.mode == CameraMode.PRO ||
-            settings.mode == CameraMode.VIDEO
+            videoDirectRaw
         binding.filterDrawer.visibility = if (isFilterDrawerOpen && !hideForOtherPanels) View.VISIBLE else View.GONE
 
         val showIntensity = settings.photoFilter != PhotoStyleFilter.ORIGINAL
@@ -663,12 +713,7 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         binding.rootLayout.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         binding.overlayView.hideFocusReticleImmediately()
         binding.glPreviewView.setTargetAspectRatio(settings.aspectRatio, videoMode = nowIsVideo)
-        // Show clean original sensor preview in Video mode (MediaRecorder records clean sensor feed)
-        if (nowIsVideo) {
-            binding.glPreviewView.setFilter(PhotoStyleFilter.ORIGINAL, 0f)
-        } else {
-            binding.glPreviewView.setFilter(settings.photoFilter, settings.filterIntensity / 100f)
-        }
+        applyActivePreviewFilterAndOverlays()
         syncAllUiState()
 
         val needsRebuild = (prevWasVideo != nowIsVideo) ||
@@ -676,12 +721,16 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         controller?.updateSettings(settings, requiresSessionRebuild = needsRebuild)
 
         val hint = when (mode) {
-            CameraMode.HDR_PLUS -> "HDR+: 3-Frame Exposure Fusion + ${settings.photoFilter.displayName}"
-            CameraMode.NIGHT -> "Night: 4-Frame Denoise Stack + AI Enhancement"
-            CameraMode.PRO -> "Pro: Manual ISO, Shutter, Focus, EV & WB"
-            CameraMode.VIDEO -> "Video: High-Bitrate ${settings.videoCodec.shortLabel} Recording"
+            CameraMode.HDR_PLUS -> "HDR+: OpenCV Align + Mertens Fusion · ${settings.photoFilter.displayName}"
+            CameraMode.NIGHT -> "Night: OpenCV 4-Frame Denoise · ${settings.sharpnessProfile.label}"
+            CameraMode.PRO -> "Pro: Manual ISO, Shutter, Focus Peaking, EV & WB"
+            CameraMode.VIDEO -> if (settings.enableCinemaGpuVideo) {
+                "Cinema Video: Zero-Stretch GPU · ${settings.photoFilter.displayName} · ${settings.videoCodec.shortLabel}"
+            } else {
+                "Video: Direct HAL ${settings.videoCodec.shortLabel}"
+            }
             CameraMode.PHOTO -> if (settings.enableAiEngine) {
-                "AI Photo: 3-Frame Smart Detail + ${settings.photoFilter.displayName}"
+                "Photonic Photo: ${settings.photoFilter.displayName} · ${settings.sharpnessProfile.label}"
             } else {
                 "Photo: ${settings.photoFilter.displayName}"
             }
@@ -906,6 +955,7 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
                         val focusDist = fraction * lens.minFocusDistance
                         settings = settings.copy(manualFocusDistance = focusDist)
                         binding.txtProActiveValue.text = if (fraction < 0.05f) "∞" else String.format(Locale.US, "%.1fD", focusDist)
+                        applyActivePreviewFilterAndOverlays()
                     }
                     ProControl.EV -> {
                         val minEv = lens.evRange.lower
@@ -960,6 +1010,7 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         controller?.updateSettings(settings, requiresSessionRebuild = false)
         syncProControlsUi()
         syncEvResetPill()
+        applyActivePreviewFilterAndOverlays()
     }
 
     private fun syncProControlsUi() {
@@ -1115,10 +1166,19 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
             VideoBitrateOption.MBPS_50 -> chipB50.isChecked = true
         }
 
-        // AI Engine Controls
+        // AI / OpenCV Photonic Engine Controls
         val swAi = view.findViewById<MaterialSwitch>(R.id.switchAiEngine).apply {
             isChecked = settings.enableAiEngine
         }
+        val chipSharpSoft = view.findViewById<Chip>(R.id.chipSharpSoft)
+        val chipSharpBalanced = view.findViewById<Chip>(R.id.chipSharpBalanced)
+        val chipSharpCrisp = view.findViewById<Chip>(R.id.chipSharpCrisp)
+        when (settings.sharpnessProfile) {
+            SharpnessProfile.NATURAL_SOFT -> chipSharpSoft.isChecked = true
+            SharpnessProfile.BALANCED -> chipSharpBalanced.isChecked = true
+            SharpnessProfile.CRISP -> chipSharpCrisp.isChecked = true
+        }
+
         val chipAiNat = view.findViewById<Chip>(R.id.chipAiNatural)
         val chipAiBal = view.findViewById<Chip>(R.id.chipAiBalanced)
         val chipAiUltra = view.findViewById<Chip>(R.id.chipAiUltra)
@@ -1155,6 +1215,9 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
             GridType.CROSSHAIR -> chipGCross.isChecked = true
         }
 
+        val swCinemaGpu = view.findViewById<MaterialSwitch>(R.id.switchCinemaGpuVideo).apply {
+            isChecked = settings.enableCinemaGpuVideo
+        }
         val swHdr10 = view.findViewById<MaterialSwitch>(R.id.switchHdr10Video).apply {
             isChecked = settings.enableHdr10Video
             if (lens != null && !lens.supportsHdr10Video) text = "10-bit HLG HDR Video (Not exposed by HAL)"
@@ -1179,6 +1242,12 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         val swHist = view.findViewById<MaterialSwitch>(R.id.switchHistogram).apply {
             isChecked = settings.enableHistogram
         }
+        val swPeaking = view.findViewById<MaterialSwitch>(R.id.switchFocusPeaking).apply {
+            isChecked = settings.enableFocusPeaking
+        }
+        val swZebra = view.findViewById<MaterialSwitch>(R.id.switchZebraStripes).apply {
+            isChecked = settings.enableZebraStripes
+        }
         val swMirror = view.findViewById<MaterialSwitch>(R.id.switchMirrorFront).apply {
             isChecked = settings.mirrorFrontCamera
         }
@@ -1200,6 +1269,11 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
                 chipB15.isChecked -> VideoBitrateOption.MBPS_15
                 else -> VideoBitrateOption.MBPS_30
             }
+            val newSharpness = when {
+                chipSharpBalanced.isChecked -> SharpnessProfile.BALANCED
+                chipSharpCrisp.isChecked -> SharpnessProfile.CRISP
+                else -> SharpnessProfile.NATURAL_SOFT
+            }
             val newAiStrength = when {
                 chipAiNat.isChecked -> AiEnhanceStrength.NATURAL
                 chipAiUltra.isChecked -> AiEnhanceStrength.ULTRA
@@ -1209,7 +1283,7 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
                 chipJ90.isChecked -> 90
                 chipJ95.isChecked -> 95
                 chipJ100.isChecked -> 100
-                else -> 99
+                else -> 98
             }
             val newGrid = when {
                 chipGNone.isChecked -> GridType.NONE
@@ -1225,7 +1299,9 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
                 videoBitrate = newBitrate,
                 enableAiEngine = swAi.isChecked,
                 aiStrength = newAiStrength,
+                sharpnessProfile = newSharpness,
                 enableMultiFramePhoto = swMfPhoto.isChecked,
+                enableCinemaGpuVideo = swCinemaGpu.isChecked,
                 jpegQuality = newJpeg,
                 gridType = newGrid,
                 enableHdr10Video = swHdr10.isChecked,
@@ -1235,6 +1311,8 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
                 enableHiResPhoto = swHiRes.isChecked,
                 enableLevelIndicator = swLevel.isChecked,
                 enableHistogram = swHist.isChecked,
+                enableFocusPeaking = swPeaking.isChecked,
+                enableZebraStripes = swZebra.isChecked,
                 mirrorFrontCamera = swMirror.isChecked,
                 enableShutterSound = swSound.isChecked
             )
@@ -1242,6 +1320,7 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
             val needsRebuild = updated.videoResolution != settings.videoResolution ||
                 updated.videoFps != settings.videoFps ||
                 updated.videoCodec != settings.videoCodec ||
+                updated.enableCinemaGpuVideo != settings.enableCinemaGpuVideo ||
                 updated.enableHdr10Video != settings.enableHdr10Video ||
                 updated.enableRawDng != settings.enableRawDng ||
                 updated.enableHiResPhoto != settings.enableHiResPhoto ||
@@ -1270,7 +1349,8 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
     }
 
     private fun showHardwareDiagnosticsDialog() {
-        val report = cameraProfile?.buildDiagnosticsSummary() ?: "Inspecting Camera2 hardware..."
+        val report = cameraProfile?.buildDiagnosticsSummary(openCvLoaded = OpenCvPhotoEngine.isAvailable())
+            ?: "Inspecting Camera2 hardware..."
         AlertDialog.Builder(this)
             .setTitle(R.string.diagnostics_title)
             .setMessage(report)
@@ -1289,6 +1369,7 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         syncShutterUi(isRecording = controller?.isRecording == true, isPaused = controller?.isRecordingPaused == true)
         syncProControlsUi()
         syncEvResetPill()
+        applyActivePreviewFilterAndOverlays()
         binding.overlayView.gridType = settings.gridType
         binding.overlayView.showLevel = settings.enableLevelIndicator
         binding.overlayView.showHistogram = settings.enableHistogram
@@ -1413,16 +1494,17 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
     private fun updateStatusPillText() {
         if (controller?.isRecording == true) return
         val lens = currentLens
-        val styleTag = if (settings.photoFilter != PhotoStyleFilter.ORIGINAL) " · ${settings.photoFilter.displayName}" else ""
+        val styleTag = if (settings.photoFilter != PhotoStyleFilter.ORIGINAL) " · ${settings.photoFilter.shortBadge}" else ""
         binding.statusPill.text = when (settings.mode) {
             CameraMode.VIDEO -> {
-                val res = activeVideoSize?.let { if (it.height >= 2160) "4K UHD" else "${it.height}p" } ?: "1080p"
+                val res = activeVideoSize?.let { if (it.height >= 2160) "4K" else "${it.height}p" } ?: "1080p"
                 val hdr = if (activeHdr10Video) " · HDR10" else ""
+                val gpuStyle = if (settings.enableCinemaGpuVideo && !activeHdr10Video) styleTag else ""
                 val stab = if (settings.enableStabilization && (lens?.supportsOis == true || lens?.supportsEis == true)) " · STAB" else ""
-                "$res ${activeVideoFps}fps · ${settings.videoCodec.shortLabel} · ${settings.videoBitrate.bps / 1_000_000}M$hdr$stab"
+                "$res ${activeVideoFps}fps · ${settings.videoCodec.shortLabel}$gpuStyle$hdr$stab"
             }
-            CameraMode.HDR_PLUS -> "HDR+ 3-FRAME$styleTag"
-            CameraMode.NIGHT -> "NIGHT 4-FRAME AI$styleTag"
+            CameraMode.HDR_PLUS -> "HDR+ MERTENS$styleTag"
+            CameraMode.NIGHT -> "NIGHT 4F OPENCV$styleTag"
             CameraMode.PRO -> {
                 val raw = if (settings.enableRawDng && lens?.supportsRawDng == true) " · RAW+JPG" else ""
                 "PRO MANUAL$styleTag$raw"
@@ -1436,9 +1518,8 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
     }
 
     override fun onPreviewSizeChosen(previewSize: Dims, captureSize: Dims) {
-        val sensorOrient = currentLens?.sensorOrientation ?: 90
-        binding.glPreviewView.setCameraBufferSizeSync(previewSize.width, previewSize.height, sensorOrient)
         binding.glPreviewView.setTargetAspectRatio(settings.aspectRatio, settings.mode == CameraMode.VIDEO)
+        binding.glPreviewView.requestRender()
     }
 
     override fun onCameraReady(
@@ -1465,7 +1546,7 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
     override fun onProcessingStateChanged(isProcessing: Boolean, statusLabel: String?) {
         if (isProcessing) {
             binding.processingBanner.visibility = View.VISIBLE
-            binding.processingText.text = statusLabel ?: "AI Enhancing..."
+            binding.processingText.text = statusLabel ?: "Photonic Engine..."
         } else {
             binding.processingBanner.visibility = View.GONE
         }
@@ -1536,13 +1617,19 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
             val thumb: Bitmap? = try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     contentResolver.loadThumbnail(uri, Size(144, 144), null)
-                } else if (!isVideo) {
+                } else if (isVideo) {
+                    val mmr = MediaMetadataRetriever()
+                    try {
+                        mmr.setDataSource(this, uri)
+                        mmr.getFrameAtTime(0)
+                    } finally {
+                        try { mmr.release() } catch (_: Exception) {}
+                    }
+                } else {
                     contentResolver.openInputStream(uri)?.use { stream ->
                         val opts = BitmapFactory.Options().apply { inSampleSize = 8 }
                         BitmapFactory.decodeStream(stream, null, opts)
                     }
-                } else {
-                    null
                 }
             } catch (_: Exception) {
                 null

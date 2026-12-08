@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.hardware.camera2.CaptureRequest
 import com.notecam.pro.processing.AiEnhanceStrength
 import com.notecam.pro.processing.PhotoStyleFilter
+import com.notecam.pro.processing.SharpnessProfile
 
 enum class CameraMode(val label: String) {
     NIGHT("NIGHT"),
@@ -72,19 +73,21 @@ data class CameraSettings(
     val flashMode: FlashMode = FlashMode.AUTO,
     val gridType: GridType = GridType.THIRDS,
     val timerSeconds: Int = 0,
-    val jpegQuality: Int = 99,
+    val jpegQuality: Int = 98,
     val videoResolution: VideoResolutionOption = VideoResolutionOption.UHD_4K,
     val videoFps: VideoFpsOption = VideoFpsOption.FPS_60,
     val videoCodec: VideoCodecOption = VideoCodecOption.HEVC_H265,
     val videoBitrate: VideoBitrateOption = VideoBitrateOption.MBPS_30,
-    // v2.0 AI Photo Engine + Live iPhone Photographic Styles
+    // v4.0 Studio OpenCV Photonic Engine + EGL14 Cinema Video Engine
     val photoFilter: PhotoStyleFilter = PhotoStyleFilter.IPHONE_VIVID,
-    val filterIntensity: Int = 85,
+    val filterIntensity: Int = 80,
     val enableAiEngine: Boolean = true,
     val aiStrength: AiEnhanceStrength = AiEnhanceStrength.BALANCED,
+    val sharpnessProfile: SharpnessProfile = SharpnessProfile.NATURAL_SOFT,
     val enableMultiFramePhoto: Boolean = true,
+    val enableCinemaGpuVideo: Boolean = true,
     val enableHardwareHdr: Boolean = false,
-    val enableHdr10Video: Boolean = true,
+    val enableHdr10Video: Boolean = false,
     val enableStabilization: Boolean = true,
     val enableRawDng: Boolean = false,
     val enableHiResPhoto: Boolean = false,
@@ -92,6 +95,8 @@ data class CameraSettings(
     val enableShutterSound: Boolean = true,
     val mirrorFrontCamera: Boolean = true,
     val enableHistogram: Boolean = false,
+    val enableFocusPeaking: Boolean = false,
+    val enableZebraStripes: Boolean = false,
     // Runtime Pro manual state
     val manualIso: Int? = null,
     val manualExposureNs: Long? = null,
@@ -102,7 +107,7 @@ data class CameraSettings(
 
 class CameraSettingsStore(context: Context) {
     private val prefs: SharedPreferences =
-        context.getSharedPreferences("notecam_pro_prefs_v2", Context.MODE_PRIVATE)
+        context.getSharedPreferences("notecam_pro_prefs_v4", Context.MODE_PRIVATE)
 
     fun load(): CameraSettings {
         return CameraSettings(
@@ -111,25 +116,29 @@ class CameraSettingsStore(context: Context) {
             flashMode = enumValueOrDefault(prefs.getString("flash", null), FlashMode.AUTO),
             gridType = enumValueOrDefault(prefs.getString("grid", null), GridType.THIRDS),
             timerSeconds = prefs.getInt("timer", 0).takeIf { it in listOf(0, 3, 5, 10) } ?: 0,
-            jpegQuality = prefs.getInt("jpeg_quality", 99).coerceIn(85, 100),
+            jpegQuality = prefs.getInt("jpeg_quality", 98).coerceIn(85, 100),
             videoResolution = enumValueOrDefault(prefs.getString("video_res", null), VideoResolutionOption.UHD_4K),
             videoFps = enumValueOrDefault(prefs.getString("video_fps", null), VideoFpsOption.FPS_60),
             videoCodec = enumValueOrDefault(prefs.getString("video_codec", null), VideoCodecOption.HEVC_H265),
             videoBitrate = enumValueOrDefault(prefs.getString("video_bitrate", null), VideoBitrateOption.MBPS_30),
             photoFilter = enumValueOrDefault(prefs.getString("photo_filter", null), PhotoStyleFilter.IPHONE_VIVID),
-            filterIntensity = prefs.getInt("filter_intensity", 85).coerceIn(0, 100),
+            filterIntensity = prefs.getInt("filter_intensity", 80).coerceIn(0, 100),
             enableAiEngine = prefs.getBoolean("ai_engine", true),
             aiStrength = enumValueOrDefault(prefs.getString("ai_strength", null), AiEnhanceStrength.BALANCED),
+            sharpnessProfile = enumValueOrDefault(prefs.getString("sharpness_profile", null), SharpnessProfile.NATURAL_SOFT),
             enableMultiFramePhoto = prefs.getBoolean("mf_photo", true),
+            enableCinemaGpuVideo = prefs.getBoolean("cinema_gpu_video", true),
             enableHardwareHdr = prefs.getBoolean("hw_hdr", false),
-            enableHdr10Video = prefs.getBoolean("hdr10_video", true),
+            enableHdr10Video = prefs.getBoolean("hdr10_video", false),
             enableStabilization = prefs.getBoolean("stab", true),
             enableRawDng = prefs.getBoolean("raw_dng", false),
             enableHiResPhoto = prefs.getBoolean("hi_res", false),
             enableLevelIndicator = prefs.getBoolean("level", true),
             enableShutterSound = prefs.getBoolean("shutter_sound", true),
             mirrorFrontCamera = prefs.getBoolean("mirror_front", true),
-            enableHistogram = prefs.getBoolean("histogram", false)
+            enableHistogram = prefs.getBoolean("histogram", false),
+            enableFocusPeaking = prefs.getBoolean("focus_peaking", false),
+            enableZebraStripes = prefs.getBoolean("zebra_stripes", false)
         )
     }
 
@@ -149,7 +158,9 @@ class CameraSettingsStore(context: Context) {
             .putInt("filter_intensity", settings.filterIntensity)
             .putBoolean("ai_engine", settings.enableAiEngine)
             .putString("ai_strength", settings.aiStrength.name)
+            .putString("sharpness_profile", settings.sharpnessProfile.name)
             .putBoolean("mf_photo", settings.enableMultiFramePhoto)
+            .putBoolean("cinema_gpu_video", settings.enableCinemaGpuVideo)
             .putBoolean("hw_hdr", settings.enableHardwareHdr)
             .putBoolean("hdr10_video", settings.enableHdr10Video)
             .putBoolean("stab", settings.enableStabilization)
@@ -159,6 +170,8 @@ class CameraSettingsStore(context: Context) {
             .putBoolean("shutter_sound", settings.enableShutterSound)
             .putBoolean("mirror_front", settings.mirrorFrontCamera)
             .putBoolean("histogram", settings.enableHistogram)
+            .putBoolean("focus_peaking", settings.enableFocusPeaking)
+            .putBoolean("zebra_stripes", settings.enableZebraStripes)
             .apply()
     }
 

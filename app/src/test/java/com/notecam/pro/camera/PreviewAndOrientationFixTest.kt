@@ -122,4 +122,39 @@ class PreviewAndOrientationFixTest {
         )
         assertEquals(90, rotLandscapeNeeds90)
     }
+
+    @Test
+    fun eglEncoderUvScale_zeroStretchFor16by9AndCenterCropFor4by3Lens() {
+        // Exact 16:9 1080p stream into 1920x1080 encoder -> (1.0, 1.0) zero crop, zero stretch
+        val (sx1080, sy1080) = PreviewTransformCalculator.computeEglEncoderUvScale(
+            bufferWidth = 1920,
+            bufferHeight = 1080,
+            sensorOrientation = 90,
+            videoWidth = 1920,
+            videoHeight = 1080
+        )
+        assertEquals(1.0f, sx1080, 0.005f)
+        assertEquals(1.0f, sy1080, 0.005f)
+
+        // Even if a secondary lens only offers 4:3 (1440x1080) while recording 1920x1080,
+        // GPU encoder center-crops cleanly (0.75, 1.0) with ZERO aspect-ratio stretch!
+        val (sx43, sy43) = PreviewTransformCalculator.computeEglEncoderUvScale(
+            bufferWidth = 1440,
+            bufferHeight = 1080,
+            sensorOrientation = 90,
+            videoWidth = 1920,
+            videoHeight = 1080
+        )
+        assertEquals(0.75f, sx43, 0.005f)
+        assertEquals(1.0f, sy43, 0.005f)
+    }
+
+    @Test
+    fun eglVideoOrientationHint_exactUprightForAllFourDeviceOrientations() {
+        assertEquals(90, PreviewTransformCalculator.computeEglVideoOrientationHint(0))     // Portrait upright
+        assertEquals(0, PreviewTransformCalculator.computeEglVideoOrientationHint(270))    // Normal Landscape (CCW)
+        assertEquals(180, PreviewTransformCalculator.computeEglVideoOrientationHint(90))   // Reverse Landscape (CW)
+        assertEquals(270, PreviewTransformCalculator.computeEglVideoOrientationHint(180))  // Upside-down Portrait
+        assertEquals(90, PreviewTransformCalculator.computeEglVideoOrientationHint(355))   // Near-0 jitter snaps to 90
+    }
 }

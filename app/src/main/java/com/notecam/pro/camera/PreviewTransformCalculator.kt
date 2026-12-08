@@ -3,8 +3,8 @@ package com.notecam.pro.camera
 import kotlin.math.roundToInt
 
 /**
- * Pure, zero-stretch viewfinder math matching iPhone Camera & Android CameraX PreviewView
- * center-crop projection rules.
+ * Pure, zero-stretch viewfinder & EGL video encoder math matching iPhone Camera,
+ * Android CameraX PreviewView, and Blackmagic Camera center-crop projection rules.
  */
 object PreviewTransformCalculator {
 
@@ -13,8 +13,8 @@ object PreviewTransformCalculator {
      * preview buffer is NEVER stretched or squished regardless of viewport dimensions or aspect mode.
      *
      * [bufferWidth] and [bufferHeight] are the Camera2 SurfaceTexture buffer dimensions (landscape).
-     * [sensorOrientation] is the CameraCharacteristics.SENSOR_ORIENTATION (typically 90 or 270).
-     * [viewWidth] and [viewHeight] are the GLSurfaceView viewport pixel dimensions (portrait).
+     * [sensorOrientation] is CameraCharacteristics.SENSOR_ORIENTATION (typically 90 or 270).
+     * [viewWidth] and [viewHeight] are the target portrait display dimensions.
      */
     fun computeCenterCropUvScale(
         bufferWidth: Int,
@@ -47,6 +47,50 @@ object PreviewTransformCalculator {
             // Keep full vertical FOV, center-crop horizontally with zero stretch.
             Pair((viewRatio / bufRatio).coerceIn(0.1f, 1f), 1f)
         }
+    }
+
+    /**
+     * Computes exact zero-stretch UV scale for our landscape MediaRecorder EGL encoder surface
+     * ([videoWidth] x [videoHeight], e.g. 1920x1080).
+     *
+     * Because our EGL encoder shader rotates the upright portrait SurfaceTexture display space
+     * 90° counter-clockwise into the landscape [videoWidth] x [videoHeight] frame, the portrait
+     * aspect seen by the encoder is [videoHeight] x [videoWidth] (e.g. 1080x1920 = 9:16).
+     * Even if a secondary lens delivers a 4:3 buffer, this center-crops cleanly with ZERO stretch!
+     */
+    fun computeEglEncoderUvScale(
+        bufferWidth: Int,
+        bufferHeight: Int,
+        sensorOrientation: Int,
+        videoWidth: Int,
+        videoHeight: Int
+    ): Pair<Float, Float> {
+        val portraitTargetW = minOf(videoWidth, videoHeight)
+        val portraitTargetH = maxOf(videoWidth, videoHeight)
+        return computeCenterCropUvScale(
+            bufferWidth = bufferWidth,
+            bufferHeight = bufferHeight,
+            sensorOrientation = sensorOrientation,
+            viewWidth = portraitTargetW,
+            viewHeight = portraitTargetH
+        )
+    }
+
+    /**
+     * Computes exact MP4 MediaRecorder.setOrientationHint(degrees) for our EGL14 Cinema Video
+     * encoder, which renders upright portrait display space rotated 90° counter-clockwise into
+     * a hardware-universal landscape W x H encoder buffer (e.g. 1920x1080 or 3840x2160).
+     *
+     * Verified against Android OrientationEventListener (clockwise degrees from natural portrait):
+     * - Portrait upright (0°)            -> hint 90°  (player rotates 90° CW -> upright Portrait)
+     * - Landscape right-side-up (270°)   -> hint 0°   (already upright Landscape)
+     * - Landscape left-side-up (90°)     -> hint 180° (player rotates 180° -> upright Landscape)
+     * - Upside-down portrait (180°)      -> hint 270° (player rotates 270° CW -> upright Portrait)
+     */
+    fun computeEglVideoOrientationHint(deviceOrientationDegrees: Int): Int {
+        val normalized = ((deviceOrientationDegrees % 360) + 360) % 360
+        val roundedDevice = ((normalized + 45) / 90 * 90) % 360
+        return (90 + roundedDevice) % 360
     }
 
     /**
