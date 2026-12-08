@@ -17,6 +17,7 @@ import android.view.SurfaceView
 import com.notecam.pro.camera.AspectRatioOption
 import com.notecam.pro.camera.PreviewTransformCalculator
 import com.notecam.pro.processing.PhotoStyleFilter
+import com.notecam.pro.processing.SmoothnessLevel
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -65,7 +66,10 @@ class CameraGlPreviewView @JvmOverloads constructor(
     private var activeFilter: PhotoStyleFilter = PhotoStyleFilter.IPHONE_VIVID
 
     @Volatile
-    private var activeIntensity: Float = 0.80f
+    private var activeIntensity: Float = 0.82f
+
+    @Volatile
+    private var activeSmoothness: SmoothnessLevel = SmoothnessLevel.IPHONE_SILKY
 
     @Volatile
     private var focusPeakingEnabled: Boolean = false
@@ -133,6 +137,9 @@ class CameraGlPreviewView @JvmOverloads constructor(
     private var uVignetteLoc = -1
     private var uSplitLoc = -1
     private var uFilmicShoulderLoc = -1
+    private var uSoftGlowLoc = -1
+    private var uSkinGlowLoc = -1
+    private var uSmoothStrengthLoc = -1
     private var uMonoLoc = -1
     private var uIntensityLoc = -1
     private var uFocusPeakingLoc = -1
@@ -183,6 +190,11 @@ class CameraGlPreviewView @JvmOverloads constructor(
     fun setFilter(filter: PhotoStyleFilter, intensity: Float) {
         activeFilter = filter
         activeIntensity = intensity.coerceIn(0f, 1f)
+        requestRender()
+    }
+
+    fun setSmoothness(level: SmoothnessLevel) {
+        activeSmoothness = level
         requestRender()
     }
 
@@ -384,6 +396,9 @@ class CameraGlPreviewView @JvmOverloads constructor(
             uVignetteLoc = GLES20.glGetUniformLocation(programId, "uVignette")
             uSplitLoc = GLES20.glGetUniformLocation(programId, "uSplitTealOrange")
             uFilmicShoulderLoc = GLES20.glGetUniformLocation(programId, "uFilmicShoulder")
+            uSoftGlowLoc = GLES20.glGetUniformLocation(programId, "uSoftGlow")
+            uSkinGlowLoc = GLES20.glGetUniformLocation(programId, "uSkinGlow")
+            uSmoothStrengthLoc = GLES20.glGetUniformLocation(programId, "uSmoothStrength")
             uMonoLoc = GLES20.glGetUniformLocation(programId, "uMonochrome")
             uIntensityLoc = GLES20.glGetUniformLocation(programId, "uIntensity")
             uFocusPeakingLoc = GLES20.glGetUniformLocation(programId, "uFocusPeaking")
@@ -516,6 +531,7 @@ class CameraGlPreviewView @JvmOverloads constructor(
         GLES20.glUniform1f(uFlipXLoc, if (flipX) 1.0f else 0.0f)
 
         val f = activeFilter
+        val sm = activeSmoothness
         GLES20.glUniform1f(uContrastLoc, f.contrast)
         GLES20.glUniform1f(uSaturationLoc, f.saturation)
         GLES20.glUniform1f(uVibranceLoc, f.vibrance)
@@ -527,6 +543,9 @@ class CameraGlPreviewView @JvmOverloads constructor(
         GLES20.glUniform1f(uVignetteLoc, f.vignette)
         GLES20.glUniform1f(uSplitLoc, f.splitTealOrange)
         GLES20.glUniform1f(uFilmicShoulderLoc, f.filmicShoulder)
+        GLES20.glUniform1f(uSoftGlowLoc, (f.softGlow + sm.baseVelvetGlow).coerceIn(0f, 0.24f))
+        GLES20.glUniform1f(uSkinGlowLoc, (f.skinGlow + sm.skinSilkyStrength * 0.05f).coerceIn(0f, 0.22f))
+        GLES20.glUniform1f(uSmoothStrengthLoc, sm.liveVideoSmooth)
         GLES20.glUniform1f(uMonoLoc, if (f.monochrome) 1.0f else 0.0f)
         GLES20.glUniform1f(uIntensityLoc, activeIntensity)
 
@@ -678,6 +697,9 @@ class CameraGlPreviewView @JvmOverloads constructor(
             uniform float uVignette;
             uniform float uSplitTealOrange;
             uniform float uFilmicShoulder;
+            uniform float uSoftGlow;
+            uniform float uSkinGlow;
+            uniform float uSmoothStrength;
             uniform float uMonochrome;
             uniform float uIntensity;
             uniform float uFocusPeaking;
@@ -698,7 +720,7 @@ class CameraGlPreviewView @JvmOverloads constructor(
                 vec3 orig = texture2D(uTexture, vTexCoord).rgb;
                 vec3 c = orig;
 
-                // Skin-tone protection mask in normalized YCbCr (keeps portraits soft & natural)
+                // Skin-tone protection mask in normalized YCbCr (keeps portraits silky & radiant)
                 float y0 = dot(c, vec3(0.299, 0.587, 0.114));
                 float cb = 0.5 - 0.168736 * c.r - 0.331264 * c.g + 0.5 * c.b;
                 float cr = 0.5 + 0.5 * c.r - 0.418688 * c.g - 0.081312 * c.b;
@@ -706,6 +728,34 @@ class CameraGlPreviewView @JvmOverloads constructor(
                 float dCr = (cr - 0.595) / 0.075;
                 float skinProb = clamp(1.0 - (dCb * dCb + dCr * dCr) / 2.2, 0.0, 1.0);
                 skinProb *= step(0.12, y0) * step(y0, 0.94);
+
+                // Real-time 60fps 5-tap Edge-Preserving Bilateral Silky Smoother + Soft Highlight Bloom!
+                vec3 bloomAccum = vec3(0.0);
+                if (uSmoothStrength > 0.02 || uSoftGlow > 0.015) {
+                    vec2 stepA = uTexelStep * 1.15;
+                    vec3 s1 = texture2D(uTexture, vTexCoord + vec2( stepA.x,  stepA.y)).rgb;
+                    vec3 s2 = texture2D(uTexture, vTexCoord + vec2(-stepA.x,  stepA.y)).rgb;
+                    vec3 s3 = texture2D(uTexture, vTexCoord + vec2( stepA.x, -stepA.y)).rgb;
+                    vec3 s4 = texture2D(uTexture, vTexCoord + vec2(-stepA.x, -stepA.y)).rgb;
+
+                    if (uSmoothStrength > 0.02) {
+                        // Tight Gaussian range kernel preserves sharp edges (eyes, hair, text) while wiping out grain!
+                        float invSigma = -1.0 / (2.0 * (0.075 + skinProb * 0.045) * (0.075 + skinProb * 0.045));
+                        vec3 d1 = s1 - c; float w1 = exp(dot(d1, d1) * invSigma);
+                        vec3 d2 = s2 - c; float w2 = exp(dot(d2, d2) * invSigma);
+                        vec3 d3 = s3 - c; float w3 = exp(dot(d3, d3) * invSigma);
+                        vec3 d4 = s4 - c; float w4 = exp(dot(d4, d4) * invSigma);
+                        float wSum = 1.0 + w1 + w2 + w3 + w4;
+                        vec3 smoothRgb = (c + s1 * w1 + s2 * w2 + s3 * w3 + s4 * w4) / wSum;
+                        float localBlend = clamp(uSmoothStrength * (0.58 + skinProb * 0.34), 0.0, 0.85);
+                        c = mix(c, smoothRgb, localBlend);
+                    }
+                    if (uSoftGlow > 0.015) {
+                        vec3 avgN = (s1 + s2 + s3 + s4) * 0.25;
+                        bloomAccum = max(avgN - vec3(0.68), vec3(0.0)) * 2.2;
+                    }
+                }
+                vec3 baseClean = c;
 
                 // Smooth photographic contrast + ACES highlight shoulder (matches AiPhotoEngine 1:1)
                 vec3 linC = clamp((c - 0.5) * uContrast + 0.5, 0.0, 1.0);
@@ -724,11 +774,17 @@ class CameraGlPreviewView @JvmOverloads constructor(
                 float targetL = pow(lumaPre, gamma) * clamp(1.0 + uHighlightRoll * 0.36 * hiW, 0.78, 1.14);
                 c = clamp(c * clamp(targetL / lumaPre, 0.70, 2.0), 0.0, 1.0);
 
+                // Radiant Silky Skin Luminosity Lift (iPhone Portrait Glow)
+                if (uSkinGlow > 0.005 && skinProb > 0.05) {
+                    float lift = uSkinGlow * skinProb * (1.0 - y0 * 0.65);
+                    c = clamp(c + vec3(lift * 0.24, lift * 0.21, lift * 0.18), 0.0, 1.0);
+                }
+
                 // Midtone-weighted Warmth & Tint
                 float midW = clamp(1.0 - abs(y0 - 0.5) * 1.5, 0.20, 1.0);
-                c.r = clamp(c.r + uWarmth * 0.13 * midW + uTint * 0.05 * midW, 0.0, 1.0);
-                c.g = clamp(c.g + uWarmth * 0.025 * midW - uTint * 0.05 * midW, 0.0, 1.0);
-                c.b = clamp(c.b - uWarmth * 0.14 * midW + uTint * 0.04 * midW, 0.0, 1.0);
+                c.r = clamp(c.r + uWarmth * 0.13 * midW + uTint * 0.055 * midW, 0.0, 1.0);
+                c.g = clamp(c.g + uWarmth * 0.025 * midW - uTint * 0.045 * midW, 0.0, 1.0);
+                c.b = clamp(c.b - uWarmth * 0.14 * midW + uTint * 0.045 * midW, 0.0, 1.0);
 
                 // Semantic Sky depth (protected away from skin)
                 float nonSkin = 1.0 - skinProb;
@@ -752,11 +808,16 @@ class CameraGlPreviewView @JvmOverloads constructor(
                     float maxC = max(c.r, max(c.g, c.b));
                     float minC = min(c.r, min(c.g, c.b));
                     float sat = maxC - minC;
-                    float skinDamp = 1.0 - skinProb * 0.65;
+                    float skinDamp = 1.0 - skinProb * 0.68;
                     float vibFactor = 1.0 + uVibrance * (1.0 - sat) * skinDamp;
                     float satFactor = 1.0 + (uSaturation - 1.0) * skinDamp;
                     float totalChroma = clamp(vibFactor * satFactor, 0.0, 1.48);
                     c = clamp(vec3(lumaF) + (c - vec3(lumaF)) * totalChroma, 0.0, 1.0);
+                }
+
+                // Soft Velvet Optical Highlight Glow
+                if (uSoftGlow > 0.015) {
+                    c = clamp(c + bloomAccum * uSoftGlow * 0.55, 0.0, 1.0);
                 }
 
                 // Gentle Optical Vignette
@@ -765,7 +826,7 @@ class CameraGlPreviewView @JvmOverloads constructor(
                 float vig = clamp(1.0 - uVignette * r2 * r2, 0.62, 1.0);
                 c *= vig;
 
-                vec3 finalRgb = mix(orig, c, uIntensity);
+                vec3 finalRgb = mix(baseClean, c, uIntensity);
 
                 // Display-only Pro Cinema Overlays (always 0.0 during video recording!)
                 if (uFocusPeaking > 0.5) {

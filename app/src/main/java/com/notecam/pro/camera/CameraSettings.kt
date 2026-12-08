@@ -6,6 +6,7 @@ import android.hardware.camera2.CaptureRequest
 import com.notecam.pro.processing.AiEnhanceStrength
 import com.notecam.pro.processing.PhotoStyleFilter
 import com.notecam.pro.processing.SharpnessProfile
+import com.notecam.pro.processing.SmoothnessLevel
 
 enum class CameraMode(val label: String) {
     NIGHT("NIGHT"),
@@ -78,12 +79,13 @@ data class CameraSettings(
     val videoFps: VideoFpsOption = VideoFpsOption.FPS_60,
     val videoCodec: VideoCodecOption = VideoCodecOption.HEVC_H265,
     val videoBitrate: VideoBitrateOption = VideoBitrateOption.MBPS_30,
-    // v4.0 Studio OpenCV Photonic Engine + EGL14 Cinema Video Engine
+    // v5.0 Studio OpenCV Silky Photonic Engine + 108MP Max-Res + EGL14 Cinema Video Engine
     val photoFilter: PhotoStyleFilter = PhotoStyleFilter.IPHONE_VIVID,
-    val filterIntensity: Int = 80,
+    val filterIntensity: Int = 82,
     val enableAiEngine: Boolean = true,
     val aiStrength: AiEnhanceStrength = AiEnhanceStrength.BALANCED,
     val sharpnessProfile: SharpnessProfile = SharpnessProfile.NATURAL_SOFT,
+    val smoothnessLevel: SmoothnessLevel = SmoothnessLevel.IPHONE_SILKY,
     val enableMultiFramePhoto: Boolean = true,
     val enableCinemaGpuVideo: Boolean = true,
     val enableHardwareHdr: Boolean = false,
@@ -107,7 +109,7 @@ data class CameraSettings(
 
 class CameraSettingsStore(context: Context) {
     private val prefs: SharedPreferences =
-        context.getSharedPreferences("notecam_pro_prefs_v4", Context.MODE_PRIVATE)
+        context.getSharedPreferences("notecam_pro_prefs_v5", Context.MODE_PRIVATE)
 
     fun load(): CameraSettings {
         return CameraSettings(
@@ -122,10 +124,11 @@ class CameraSettingsStore(context: Context) {
             videoCodec = enumValueOrDefault(prefs.getString("video_codec", null), VideoCodecOption.HEVC_H265),
             videoBitrate = enumValueOrDefault(prefs.getString("video_bitrate", null), VideoBitrateOption.MBPS_30),
             photoFilter = enumValueOrDefault(prefs.getString("photo_filter", null), PhotoStyleFilter.IPHONE_VIVID),
-            filterIntensity = prefs.getInt("filter_intensity", 80).coerceIn(0, 100),
+            filterIntensity = prefs.getInt("filter_intensity", 82).coerceIn(0, 100),
             enableAiEngine = prefs.getBoolean("ai_engine", true),
             aiStrength = enumValueOrDefault(prefs.getString("ai_strength", null), AiEnhanceStrength.BALANCED),
             sharpnessProfile = enumValueOrDefault(prefs.getString("sharpness_profile", null), SharpnessProfile.NATURAL_SOFT),
+            smoothnessLevel = enumValueOrDefault(prefs.getString("smoothness_level", null), SmoothnessLevel.IPHONE_SILKY),
             enableMultiFramePhoto = prefs.getBoolean("mf_photo", true),
             enableCinemaGpuVideo = prefs.getBoolean("cinema_gpu_video", true),
             enableHardwareHdr = prefs.getBoolean("hw_hdr", false),
@@ -159,6 +162,7 @@ class CameraSettingsStore(context: Context) {
             .putBoolean("ai_engine", settings.enableAiEngine)
             .putString("ai_strength", settings.aiStrength.name)
             .putString("sharpness_profile", settings.sharpnessProfile.name)
+            .putString("smoothness_level", settings.smoothnessLevel.name)
             .putBoolean("mf_photo", settings.enableMultiFramePhoto)
             .putBoolean("cinema_gpu_video", settings.enableCinemaGpuVideo)
             .putBoolean("hw_hdr", settings.enableHardwareHdr)

@@ -179,7 +179,7 @@
             android:src="@drawable/ic_settings" />
     </LinearLayout>
 
-    <!-- Top-center Live Status + Optional EV Reset Pill -->
+    <!-- Top-center Live Status + 1-Tap Ultra-HD MP Toggle + Optional EV Reset Pill -->
     <LinearLayout
         android:id="@+id/statusRow"
         android:layout_width="wrap_content"
@@ -197,12 +197,28 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:background="@drawable/bg_pill_glass"
-            android:paddingHorizontal="12dp"
+            android:paddingHorizontal="11dp"
             android:paddingVertical="5dp"
-            android:text="AI · iPhone Vivid · 3F"
+            android:text="AI · VIVID · SILKY"
             android:textColor="@color/text_primary"
             android:textSize="11sp"
             android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnHiResTogglePill"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/bg_pill_glass"
+            android:clickable="true"
+            android:focusable="true"
+            android:paddingHorizontal="9dp"
+            android:paddingVertical="5dp"
+            android:text="108MP"
+            android:textColor="@color/text_secondary"
+            android:textSize="11sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
 
         <TextView
             android:id="@+id/btnEvResetPill"

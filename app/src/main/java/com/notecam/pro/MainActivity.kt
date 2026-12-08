@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -71,6 +72,7 @@ import com.notecam.pro.processing.AiSceneType
 import com.notecam.pro.processing.OpenCvPhotoEngine
 import com.notecam.pro.processing.PhotoStyleFilter
 import com.notecam.pro.processing.SharpnessProfile
+import com.notecam.pro.processing.SmoothnessLevel
 import com.notecam.pro.ui.CameraGlPreviewView
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -353,6 +355,7 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
 
     private fun setupGlViewfinder() {
         binding.glPreviewView.setFilter(settings.photoFilter, settings.filterIntensity / 100f)
+        binding.glPreviewView.setSmoothness(settings.smoothnessLevel)
         binding.glPreviewView.setTargetAspectRatio(settings.aspectRatio, settings.mode == CameraMode.VIDEO)
         binding.glPreviewView.surfaceListener = object : CameraGlPreviewView.PreviewSurfaceListener {
             override fun onPreviewSurfaceAvailable(surface: Surface) {
@@ -516,7 +519,7 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
             syncTopBarUi()
             updateStatusPillText()
             showFeedback(
-                if (next) "AI Engine ON: 3-Frame Smart Detail + Retinex HDR"
+                if (next) "Silky Photonic AI ON: 3-Frame Fusion + Skin Polish"
                 else "AI Engine OFF (Raw Sensor Color)"
             )
         }
@@ -571,6 +574,22 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
                 syncTopBarUi()
                 showFeedback("Aspect Ratio: ${nextRatio.label}")
             }
+        }
+
+        binding.btnHiResTogglePill.setOnClickListener {
+            if (controller?.isRecording == true) return@setOnClickListener
+            val next = !settings.enableHiResPhoto
+            settings = settings.copy(enableHiResPhoto = next)
+            settingsStore.save(settings)
+            binding.rootLayout.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            syncTopBarUi()
+            updateStatusPillText()
+            controller?.updateSettings(settings, requiresSessionRebuild = true)
+            val maxMp = currentLens?.maxPhotoMegapixelsRounded ?: 50
+            showFeedback(
+                if (next) "${maxMp}MP Ultra-HD ON (Full Native Pixels, Zero Downscale)"
+                else "12MP Silky 3-Frame AI Mode"
+            )
         }
 
         binding.btnEvResetPill.setOnClickListener {
@@ -632,12 +651,27 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
     private fun buildFilterPills() {
         val row = binding.filterPillRow
         row.removeAllViews()
+        val density = resources.displayMetrics.density
+        val dotSizePx = (8f * density).roundToInt().coerceAtLeast(10)
+        val dotStrokePx = (1f * density).roundToInt().coerceAtLeast(1)
+        val padH = (10f * density).roundToInt()
+        val padV = (4f * density).roundToInt()
+        val dotGap = (5f * density).roundToInt()
+
         PhotoStyleFilter.entries.forEach { style ->
+            val swatchDot = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(style.swatchColor)
+                setStroke(dotStrokePx, 0xCCFFFFFF.toInt())
+                setBounds(0, 0, dotSizePx, dotSizePx)
+            }
             val tv = TextView(this).apply {
                 text = style.displayName
                 textSize = 11f
-                gravity = Gravity.CENTER
-                setPadding(24, 10, 24, 10)
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(padH, padV, padH, padV)
+                compoundDrawablePadding = dotGap
+                setCompoundDrawablesRelative(swatchDot, null, null, null)
                 tag = style
                 setOnClickListener {
                     selectPhotoFilter(style)
@@ -659,8 +693,10 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
             (!settings.enableCinemaGpuVideo || (settings.enableHdr10Video && currentLens?.supportsHdr10Video == true))
         if (videoUsesDirectRaw) {
             binding.glPreviewView.setFilter(PhotoStyleFilter.ORIGINAL, 0f)
+            binding.glPreviewView.setSmoothness(SmoothnessLevel.OFF)
         } else {
             binding.glPreviewView.setFilter(settings.photoFilter, settings.filterIntensity / 100f)
+            binding.glPreviewView.setSmoothness(settings.smoothnessLevel)
         }
         val showPeaking = settings.mode == CameraMode.PRO &&
             (settings.enableFocusPeaking || settings.manualFocusDistance != null)
@@ -704,8 +740,8 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         if (controller?.isRecording == true || settings.mode == mode) return
         val prevWasVideo = settings.mode == CameraMode.VIDEO
         val nowIsVideo = mode == CameraMode.VIDEO
-        val prevWasRawEligible = settings.mode == CameraMode.PHOTO || settings.mode == CameraMode.PRO
-        val nowIsRawEligible = mode == CameraMode.PHOTO || mode == CameraMode.PRO
+        val prevWasPhotoOrPro = settings.mode == CameraMode.PHOTO || settings.mode == CameraMode.PRO
+        val nowIsPhotoOrPro = mode == CameraMode.PHOTO || mode == CameraMode.PRO
 
         settings = settings.copy(mode = mode, exposureCompensation = 0)
         settingsStore.save(settings)
@@ -717,20 +753,23 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         syncAllUiState()
 
         val needsRebuild = (prevWasVideo != nowIsVideo) ||
-            (settings.enableRawDng && prevWasRawEligible != nowIsRawEligible)
+            ((settings.enableRawDng || settings.enableHiResPhoto) && prevWasPhotoOrPro != nowIsPhotoOrPro)
         controller?.updateSettings(settings, requiresSessionRebuild = needsRebuild)
 
         val hint = when (mode) {
             CameraMode.HDR_PLUS -> "HDR+: OpenCV Align + Mertens Fusion · ${settings.photoFilter.displayName}"
-            CameraMode.NIGHT -> "Night: OpenCV 4-Frame Denoise · ${settings.sharpnessProfile.label}"
+            CameraMode.NIGHT -> "Night: OpenCV 4-Frame Silky Denoise · ${settings.sharpnessProfile.label}"
             CameraMode.PRO -> "Pro: Manual ISO, Shutter, Focus Peaking, EV & WB"
             CameraMode.VIDEO -> if (settings.enableCinemaGpuVideo) {
-                "Cinema Video: Zero-Stretch GPU · ${settings.photoFilter.displayName} · ${settings.videoCodec.shortLabel}"
+                "Cinema Video: Zero-Stretch GPU · ${settings.photoFilter.displayName} · ${settings.smoothnessLevel.shortBadge}"
             } else {
                 "Video: Direct HAL ${settings.videoCodec.shortLabel}"
             }
-            CameraMode.PHOTO -> if (settings.enableAiEngine) {
-                "Photonic Photo: ${settings.photoFilter.displayName} · ${settings.sharpnessProfile.label}"
+            CameraMode.PHOTO -> if (settings.enableHiResPhoto) {
+                val mp = currentLens?.maxPhotoMegapixelsRounded ?: 50
+                "${mp}MP Ultra-HD · ${settings.photoFilter.displayName} · ${settings.smoothnessLevel.shortBadge}"
+            } else if (settings.enableAiEngine) {
+                "Silky Photonic: ${settings.photoFilter.displayName} · ${settings.smoothnessLevel.label}"
             } else {
                 "Photo: ${settings.photoFilter.displayName}"
             }
@@ -1122,7 +1161,7 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         val lens = currentLens
         val txtSummary = view.findViewById<TextView>(R.id.txtHardwareSummaryBadge)
         txtSummary.text = if (lens != null) {
-            "${Build.MODEL} · ${lens.hardwareLevelName} · Max Video ${lens.maxVideoSize.height}p"
+            "${Build.MODEL} · ${lens.hardwareLevelName} · ${lens.maxPhotoMegapixelsRounded}MP Photo · ${lens.maxVideoSize.height}p Video"
         } else {
             Build.MODEL
         }
@@ -1166,10 +1205,21 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
             VideoBitrateOption.MBPS_50 -> chipB50.isChecked = true
         }
 
-        // AI / OpenCV Photonic Engine Controls
+        // AI / OpenCV Silky Photonic Engine Controls
         val swAi = view.findViewById<MaterialSwitch>(R.id.switchAiEngine).apply {
             isChecked = settings.enableAiEngine
         }
+        val chipSmoothOff = view.findViewById<Chip>(R.id.chipSmoothOff)
+        val chipSmoothNatural = view.findViewById<Chip>(R.id.chipSmoothNatural)
+        val chipSmoothSilky = view.findViewById<Chip>(R.id.chipSmoothSilky)
+        val chipSmoothCreamy = view.findViewById<Chip>(R.id.chipSmoothCreamy)
+        when (settings.smoothnessLevel) {
+            SmoothnessLevel.OFF -> chipSmoothOff.isChecked = true
+            SmoothnessLevel.NATURAL -> chipSmoothNatural.isChecked = true
+            SmoothnessLevel.IPHONE_SILKY -> chipSmoothSilky.isChecked = true
+            SmoothnessLevel.ULTRA_CREAMY -> chipSmoothCreamy.isChecked = true
+        }
+
         val chipSharpSoft = view.findViewById<Chip>(R.id.chipSharpSoft)
         val chipSharpBalanced = view.findViewById<Chip>(R.id.chipSharpBalanced)
         val chipSharpCrisp = view.findViewById<Chip>(R.id.chipSharpCrisp)
@@ -1235,6 +1285,13 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         }
         val swHiRes = view.findViewById<MaterialSwitch>(R.id.switchHiResPhoto).apply {
             isChecked = settings.enableHiResPhoto
+            if (lens != null && lens.maxPhotoMegapixelsRounded >= 24) {
+                text = if (lens.ultraHiResPhotoSizes.isNotEmpty()) {
+                    "Full-Sensor ${lens.maxPhotoMegapixelsRounded}MP Ultra-HD (API 31+ Native, Zero Downscale)"
+                } else {
+                    "Full-Sensor ${lens.maxPhotoMegapixelsRounded}MP Native HAL Output (Zero Downscale)"
+                }
+            }
         }
         val swLevel = view.findViewById<MaterialSwitch>(R.id.switchLevel).apply {
             isChecked = settings.enableLevelIndicator
@@ -1269,6 +1326,12 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
                 chipB15.isChecked -> VideoBitrateOption.MBPS_15
                 else -> VideoBitrateOption.MBPS_30
             }
+            val newSmoothness = when {
+                chipSmoothOff.isChecked -> SmoothnessLevel.OFF
+                chipSmoothNatural.isChecked -> SmoothnessLevel.NATURAL
+                chipSmoothCreamy.isChecked -> SmoothnessLevel.ULTRA_CREAMY
+                else -> SmoothnessLevel.IPHONE_SILKY
+            }
             val newSharpness = when {
                 chipSharpBalanced.isChecked -> SharpnessProfile.BALANCED
                 chipSharpCrisp.isChecked -> SharpnessProfile.CRISP
@@ -1300,6 +1363,7 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
                 enableAiEngine = swAi.isChecked,
                 aiStrength = newAiStrength,
                 sharpnessProfile = newSharpness,
+                smoothnessLevel = newSmoothness,
                 enableMultiFramePhoto = swMfPhoto.isChecked,
                 enableCinemaGpuVideo = swCinemaGpu.isChecked,
                 jpegQuality = newJpeg,
@@ -1429,6 +1493,26 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         } else {
             binding.btnRatioOrQuality.text = settings.aspectRatio.label
         }
+
+        // 1-Tap Full-Res 50MP/108MP Ultra-HD pill in PHOTO / PRO mode
+        val lens = currentLens
+        val showHiResPill = controller?.isRecording != true &&
+            (settings.mode == CameraMode.PHOTO || settings.mode == CameraMode.PRO) &&
+            lens != null &&
+            lens.maxPhotoMegapixelsRounded >= 24
+        if (showHiResPill && lens != null) {
+            binding.btnHiResTogglePill.visibility = View.VISIBLE
+            binding.btnHiResTogglePill.text = "${lens.maxPhotoMegapixelsRounded}MP"
+            if (settings.enableHiResPhoto) {
+                binding.btnHiResTogglePill.setBackgroundResource(R.drawable.bg_pill_amber)
+                binding.btnHiResTogglePill.setTextColor(ContextCompat.getColor(this, R.color.amber_accent))
+            } else {
+                binding.btnHiResTogglePill.setBackgroundResource(R.drawable.bg_pill_glass)
+                binding.btnHiResTogglePill.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+            }
+        } else {
+            binding.btnHiResTogglePill.visibility = View.GONE
+        }
     }
 
     private fun syncModeStripUi() {
@@ -1464,6 +1548,7 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
                 binding.btnFlipCamera.visibility = View.INVISIBLE
                 binding.modeStrip.visibility = View.INVISIBLE
                 binding.filterDrawer.visibility = View.GONE
+                binding.btnHiResTogglePill.visibility = View.GONE
                 binding.statusPill.setBackgroundResource(R.drawable.bg_pill_record)
                 binding.statusPill.setTextColor(Color.WHITE)
             } else {
@@ -1495,24 +1580,25 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         if (controller?.isRecording == true) return
         val lens = currentLens
         val styleTag = if (settings.photoFilter != PhotoStyleFilter.ORIGINAL) " · ${settings.photoFilter.shortBadge}" else ""
+        val smoothTag = if (settings.smoothnessLevel != SmoothnessLevel.OFF) " · ${settings.smoothnessLevel.shortBadge}" else ""
         binding.statusPill.text = when (settings.mode) {
             CameraMode.VIDEO -> {
                 val res = activeVideoSize?.let { if (it.height >= 2160) "4K" else "${it.height}p" } ?: "1080p"
                 val hdr = if (activeHdr10Video) " · HDR10" else ""
-                val gpuStyle = if (settings.enableCinemaGpuVideo && !activeHdr10Video) styleTag else ""
+                val gpuStyle = if (settings.enableCinemaGpuVideo && !activeHdr10Video) "$styleTag$smoothTag" else ""
                 val stab = if (settings.enableStabilization && (lens?.supportsOis == true || lens?.supportsEis == true)) " · STAB" else ""
                 "$res ${activeVideoFps}fps · ${settings.videoCodec.shortLabel}$gpuStyle$hdr$stab"
             }
-            CameraMode.HDR_PLUS -> "HDR+ MERTENS$styleTag"
-            CameraMode.NIGHT -> "NIGHT 4F OPENCV$styleTag"
+            CameraMode.HDR_PLUS -> "HDR+ MERTENS$styleTag$smoothTag"
+            CameraMode.NIGHT -> "NIGHT 4F$styleTag$smoothTag"
             CameraMode.PRO -> {
-                val raw = if (settings.enableRawDng && lens?.supportsRawDng == true) " · RAW+JPG" else ""
-                "PRO MANUAL$styleTag$raw"
+                val raw = if (settings.enableRawDng && !settings.enableHiResPhoto && lens?.supportsRawDng == true) " · RAW" else ""
+                "PRO$styleTag$smoothTag$raw"
             }
             CameraMode.PHOTO -> {
-                val aiTag = if (settings.enableAiEngine) "${liveAiScene.badge}" else "PHOTO"
-                val mfTag = if (settings.enableAiEngine && settings.enableMultiFramePhoto) " · 3F" else ""
-                "$aiTag$styleTag$mfTag"
+                val aiTag = if (settings.enableAiEngine) liveAiScene.badge else "PHOTO"
+                val mfTag = if (settings.enableAiEngine && settings.enableMultiFramePhoto && !settings.enableHiResPhoto) " · 3F" else ""
+                "$aiTag$styleTag$smoothTag$mfTag"
             }
         }
     }

@@ -31,6 +31,9 @@ data class CameraLensInfo(
     val hardwareLevelName: String,
     val photoSizes: List<Dims>,
     val hiResPhotoSizes: List<Dims>,
+    val ultraHiResPhotoSizes: List<Dims> = emptyList(),   // API 31+ 108MP / 200MP MAX_RESOLUTION JPEG sizes!
+    val physicalSensorSize: Dims? = null,                 // Physical sensor pixel array (e.g. 12000x9000)
+    val supportsUltraHighResSensor: Boolean = false,
     val previewSizes: List<Dims>,
     val videoSizes: List<Dims>,
     val fpsRanges: List<Pair<Int, Int>>,
@@ -61,7 +64,16 @@ data class CameraLensInfo(
     val antibandingModes: IntArray = IntArray(0),
     val distortionCorrectionModes: IntArray = IntArray(0)
 ) {
-    val maxPhotoSize: Dims get() = (hiResPhotoSizes + photoSizes).maxByOrNull { it.area } ?: Dims(1920, 1080)
+    val maxPhotoSize: Dims
+        get() = (ultraHiResPhotoSizes + hiResPhotoSizes + photoSizes).maxByOrNull { it.area }
+            ?: Dims(1920, 1080)
+
+    val maxStandardPhotoSize: Dims
+        get() = (hiResPhotoSizes + photoSizes).maxByOrNull { it.area } ?: Dims(1920, 1080)
+
+    val maxPhotoMegapixelsRounded: Int
+        get() = maxPhotoSize.megapixels.roundToInt().coerceAtLeast(1)
+
     val maxVideoSize: Dims get() = videoSizes.maxByOrNull { it.area } ?: Dims(1920, 1080)
 }
 
@@ -71,12 +83,12 @@ data class DeviceCameraProfile(
     val primaryBackLens: CameraLensInfo?
 ) {
     fun buildDiagnosticsSummary(openCvLoaded: Boolean = false): String = buildString {
-        appendLine("NoteCam Pro v4.0 Studio Cinema Engine")
+        appendLine("NoteCam Pro v5.0 Silky Photonic & 108MP Engine")
         appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
         appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
         appendLine("Chipset/Board: ${Build.HARDWARE} / ${Build.BOARD}")
-        appendLine("OpenCV C++ NEON Engine: ${if (openCvLoaded) "ACTIVE (AlignMTB + Mertens HDR + Guided Filter)" else "Kotlin Fallback"}")
-        appendLine("EGL14 Cinema Video Pipeline: ACTIVE (Zero-Stretch + Live Styles)")
+        appendLine("OpenCV C++ NEON Engine: ${if (openCvLoaded) "ACTIVE (Domain-Transform Silky + AlignMTB + Mertens HDR)" else "Kotlin Fallback"}")
+        appendLine("EGL14 Cinema Video Pipeline: ACTIVE (Zero-Stretch + Live Silky Smooth + 21 Styles)")
         appendLine()
         val allLenses = backLenses + listOfNotNull(frontLens)
         if (allLenses.isEmpty()) {
@@ -87,7 +99,16 @@ data class DeviceCameraProfile(
             appendLine("━━ ${lens.role.label} (ID: ${lens.cameraId}) ━━")
             appendLine("• Camera2 Level: ${lens.hardwareLevelName}")
             appendLine("• Optics: ${"%.2f".format(lens.focalLengthMm)}mm  f/${"%.1f".format(lens.aperture)}")
-            appendLine("• Max Photo: ${lens.maxPhotoSize} (${"%.1f".format(lens.maxPhotoSize.megapixels)} MP)")
+            lens.physicalSensorSize?.let { ps ->
+                appendLine("• Physical Sensor Array: $ps (${"%.1f".format(ps.megapixels)} MP)")
+            }
+            appendLine("• Max HAL Photo Output: ${lens.maxPhotoSize} (${"%.1f".format(lens.maxPhotoSize.megapixels)} MP)")
+            if (lens.ultraHiResPhotoSizes.isNotEmpty()) {
+                val uMax = lens.ultraHiResPhotoSizes.maxBy { it.area }
+                appendLine("• Ultra-HiRes API 31+ (MAX_RES): $uMax (${"%.1f".format(uMax.megapixels)} MP) UNLOCKED")
+            } else {
+                appendLine("• Ultra-HiRes API 31+ (MAX_RES): Not exposed by vendor HAL")
+            }
             appendLine("• Max Video: ${lens.maxVideoSize}  |  4K: ${yesNo(lens.supports4kVideo)}  |  60fps: ${yesNo(lens.supports60FpsVideo)}")
             appendLine("• Anti-Halo ISP Control (EDGE_OFF): ${yesNo(lens.edgeModes.contains(CameraMetadata.EDGE_MODE_OFF))}")
             appendLine("• HDR: Multi-Scale Mertens HDR+: Yes  |  10-bit HLG Video: ${yesNo(lens.supportsHdr10Video)}")
@@ -96,8 +117,14 @@ data class DeviceCameraProfile(
             appendLine("• Zoom Range: ${"%.1f".format(lens.minZoom)}× – ${"%.1f".format(lens.maxZoom)}×")
             appendLine()
         }
-        if (primaryBackLens != null && !primaryBackLens.supports4kVideo) {
-            appendLine("Note: This phone's chipset/Camera2 HAL caps video at ${primaryBackLens.maxVideoSize}. NoteCam Pro unlocks high-bitrate HEVC + EGL14 zero-stretch Cinema grading + hardware anti-halo ISP tuning.")
+        val main = primaryBackLens
+        if (main != null) {
+            if (main.maxPhotoSize.megapixels < 90.0) {
+                appendLine("108MP Hardware Note: On some Xiaomi HyperOS / MediaTek ROMs, Xiaomi's Camera HAL restricts third-party Camera2 apps to ${main.maxPhotoMegapixelsRounded}MP (${main.maxPhotoSize}) even on a 108MP sensor (reserving the private 108MP vendor mode for Xiaomi's stock app). NoteCam Pro automatically unlocks the FULL ${main.maxPhotoMegapixelsRounded}MP native stream with ZERO downsampling when Hi-Res mode is enabled, and uses 3-Frame OpenCV Silky stacking in 12MP AI mode.")
+            }
+            if (!main.supports4kVideo) {
+                appendLine("Video Note: Chipset/Camera2 HAL caps video at ${main.maxVideoSize}. NoteCam Pro unlocks high-bitrate HEVC + EGL14 zero-stretch Cinema grading + live silky smoothing.")
+            }
         }
     }
 
@@ -105,8 +132,8 @@ data class DeviceCameraProfile(
 }
 
 /**
- * Safely enumerates Camera2 lenses on Xiaomi HyperOS / HyperOS 2 & MediaTek devices.
- * Never assumes ID "0" is main back or "1" is front; inspects capabilities and filters broken virtual/depth IDs.
+ * Safely enumerates Camera2 lenses AND Android 12+ (API 31+) Ultra-High-Resolution 108MP/200MP
+ * sensor modes on Xiaomi HyperOS / HyperOS 2 & MediaTek devices.
  */
 object CameraCapabilityInspector {
 
@@ -130,7 +157,7 @@ object CameraCapabilityInspector {
                 val photoSizes = (map.getOutputSizes(ImageFormat.JPEG) ?: emptyArray())
                     .map { Dims(it.width, it.height) }
                     .filter { it.width >= 640 && it.height >= 480 }
-                if (photoSizes.isEmpty()) continue // Skip depth-only / IR / virtual stub IDs
+                if (photoSizes.isEmpty()) continue
 
                 val hiResSizes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     (map.getHighResolutionOutputSizes(ImageFormat.JPEG) ?: emptyArray())
@@ -138,6 +165,34 @@ object CameraCapabilityInspector {
                 } else {
                     emptyList()
                 }
+
+                // Android 12+ (API 31+): Query Ultra-High-Resolution Sensor API (108MP / 200MP!)
+                val capabilities = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0)
+                var supportsUltraHiRes = false
+                val ultraHiResList = mutableListOf<Dims>()
+                var physicalSensorDims: Dims? = chars.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+                    ?.let { Dims(it.width, it.height) }
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    supportsUltraHiRes = capabilities.contains(
+                        CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_ULTRA_HIGH_RESOLUTION_SENSOR
+                    )
+                    val maxSensorArr = chars.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE_MAXIMUM_RESOLUTION)
+                    if (maxSensorArr != null) {
+                        val maxDims = Dims(maxSensorArr.width, maxSensorArr.height)
+                        if (physicalSensorDims == null || maxDims.area > physicalSensorDims.area) {
+                            physicalSensorDims = maxDims
+                        }
+                    }
+                    val maxResMap = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION)
+                    if (maxResMap != null) {
+                        (maxResMap.getOutputSizes(ImageFormat.JPEG) ?: emptyArray())
+                            .mapTo(ultraHiResList) { Dims(it.width, it.height) }
+                        (maxResMap.getHighResolutionOutputSizes(ImageFormat.JPEG) ?: emptyArray())
+                            .mapTo(ultraHiResList) { Dims(it.width, it.height) }
+                    }
+                }
+                val ultraHiResSizes = ultraHiResList.distinct().filter { it.width >= 640 && it.height >= 480 }
 
                 val previewSizes = (
                     map.getOutputSizes(android.graphics.SurfaceTexture::class.java)
@@ -160,7 +215,6 @@ object CameraCapabilityInspector {
                 val hwLevel = chars.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)
                     ?: CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED
 
-                val capabilities = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0)
                 val rawSizes = map.getOutputSizes(ImageFormat.RAW_SENSOR)
                 val supportsRaw = capabilities.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_RAW) &&
                     rawSizes != null && rawSizes.isNotEmpty()
@@ -197,7 +251,6 @@ object CameraCapabilityInspector {
                 val expRange = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
                 val rawEvRange = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE) ?: Range(-6, 6)
                 val evStep = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: (1f / 3f)
-                // Clamp EV range to +/- 2.0 EV (iPhone Camera standard) so exposure never blows out pure white
                 val maxSteps2Ev = (2.0f / evStep.coerceAtLeast(0.05f)).roundToInt().coerceAtLeast(2)
                 val evRange = Range(
                     rawEvRange.lower.coerceAtLeast(-maxSteps2Ev),
@@ -235,6 +288,9 @@ object CameraCapabilityInspector {
                     hardwareLevelName = hardwareLevelToString(hwLevel),
                     photoSizes = photoSizes,
                     hiResPhotoSizes = hiResSizes,
+                    ultraHiResPhotoSizes = ultraHiResSizes,
+                    physicalSensorSize = physicalSensorDims,
+                    supportsUltraHighResSensor = supportsUltraHiRes && ultraHiResSizes.isNotEmpty(),
                     previewSizes = previewSizes,
                     videoSizes = videoSizes,
                     fpsRanges = fpsRanges,
@@ -280,7 +336,6 @@ object CameraCapabilityInspector {
             }
         }
 
-        // Classify back lenses cleanly: highest resolution/quality back sensor is MAIN
         val primaryBack = discoveredBack.maxWithOrNull(
             compareBy<CameraLensInfo> { it.hasFlash }
                 .thenBy { it.maxPhotoSize.area }
@@ -300,7 +355,6 @@ object CameraCapabilityInspector {
                     else -> lens
                 }
             }
-                // Deduplicate duplicate logical IDs pointing to same role, keeping highest-res per role
                 .groupBy { it.role }
                 .mapNotNull { (_, group) -> group.maxByOrNull { it.maxPhotoSize.area } }
                 .sortedBy {

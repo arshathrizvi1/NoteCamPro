@@ -224,7 +224,7 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="OPENCV PHOTONIC ENGINE &amp; ANTI-HALO OPTICS"
+            android:text="OPENCV SILKY PHOTONIC ENGINE &amp; 108MP OPTICS"
             android:textColor="@color/text_secondary"
             android:textSize="11sp"
             android:textStyle="bold" />
@@ -234,8 +234,53 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:text="OpenCV Photonic Engine (Guided HDR, Chroma Denoise)"
+            android:text="OpenCV Silky Photonic Engine (Guided HDR + Skin Polish)"
             android:textColor="@color/text_primary" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="iPhone Silky Smoothness (Photo &amp; Live Video)"
+            android:textColor="@color/text_primary"
+            android:textSize="14sp" />
+
+        <com.google.android.material.chip.ChipGroup
+            android:id="@+id/chipGroupSmoothness"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            app:selectionRequired="true"
+            app:singleSelection="true">
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipSmoothOff"
+                style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Off" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipSmoothNatural"
+                style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Natural" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipSmoothSilky"
+                style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="iPhone Silky" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipSmoothCreamy"
+                style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Ultra Creamy" />
+        </com.google.android.material.chip.ChipGroup>
 
         <TextView
             android:layout_width="wrap_content"
@@ -384,7 +429,7 @@
             android:id="@+id/switchHiResPhoto"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Full-Sensor High-Res Output (slower shutter)"
+            android:text="Full-Sensor Ultra-HD (50MP / 108MP Native, No Downscale)"
             android:textColor="@color/text_primary" />
 
         <!-- VIEWFINDER TOOLS SECTION -->

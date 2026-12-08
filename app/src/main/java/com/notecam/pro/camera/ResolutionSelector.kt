@@ -10,47 +10,81 @@ data class Dims(val width: Int, val height: Int) {
     override fun toString(): String = "${width}×${height}"
 }
 
+data class PhotoSizeSelection(
+    val size: Dims,
+    val requiresMaxResPixelMode: Boolean
+)
+
 /**
  * Pure, hardware-agnostic resolution & FPS selection rules tuned for low-latency
- * viewfinder preview and maximum capture quality across Redmi Note 14 variants.
+ * viewfinder preview and maximum capture quality (including API 31+ 108MP Ultra-HiRes)
+ * across Redmi Note 14 variants.
  */
 object ResolutionSelector {
 
     /**
-     * Picks the sharpest still capture size matching [targetAspect].
-     * For 1:1 mode we capture in 4:3 (highest full-sensor readout) and center-crop cleanly.
-     * When [preferHiRes] is false, caps standard photo selection at ~16MP to keep MediaTek
-     * shutter lag minimal while still utilizing full 9-in-1 pixel binning (~12MP on 108MP sensor).
+     * Picks the sharpest still capture size matching [targetAspect], including Android 12+
+     * Ultra-High-Resolution 108MP/200MP streams ([ultraHiResSizes]) when [preferHiRes] is true.
      */
-    fun choosePhotoSize(
+    fun choosePhotoSizeWithMode(
         standardSizes: List<Dims>,
         hiResSizes: List<Dims>,
+        ultraHiResSizes: List<Dims> = emptyList(),
         targetAspect: AspectRatioOption,
         preferHiRes: Boolean
-    ): Dims {
-        val allCandidates = if (preferHiRes && hiResSizes.isNotEmpty()) {
-            (hiResSizes + standardSizes).distinct()
-        } else {
-            standardSizes
-        }
-        if (allCandidates.isEmpty()) return Dims(1920, 1080)
-
+    ): PhotoSizeSelection {
         val desiredRatio = when (targetAspect) {
             AspectRatioOption.RATIO_1_1 -> 4.0 / 3.0
             else -> targetAspect.ratio
         }
 
-        val matchingRatio = allCandidates.filter {
+        if (preferHiRes) {
+            val stdBest = pickBestMatchingAspect(hiResSizes + standardSizes, desiredRatio, capFastPool = false)
+            val ultraBest = if (ultraHiResSizes.isNotEmpty()) {
+                pickBestMatchingAspect(ultraHiResSizes, desiredRatio, capFastPool = false)
+            } else {
+                null
+            }
+            if (ultraBest != null && (stdBest == null || ultraBest.area > stdBest.area)) {
+                return PhotoSizeSelection(size = ultraBest, requiresMaxResPixelMode = true)
+            }
+            return PhotoSizeSelection(size = stdBest ?: Dims(1920, 1080), requiresMaxResPixelMode = false)
+        }
+
+        val fastBest = pickBestMatchingAspect(standardSizes, desiredRatio, capFastPool = true)
+            ?: Dims(1920, 1080)
+        return PhotoSizeSelection(size = fastBest, requiresMaxResPixelMode = false)
+    }
+
+    fun choosePhotoSize(
+        standardSizes: List<Dims>,
+        hiResSizes: List<Dims>,
+        targetAspect: AspectRatioOption,
+        preferHiRes: Boolean
+    ): Dims = choosePhotoSizeWithMode(
+        standardSizes = standardSizes,
+        hiResSizes = hiResSizes,
+        ultraHiResSizes = emptyList(),
+        targetAspect = targetAspect,
+        preferHiRes = preferHiRes
+    ).size
+
+    private fun pickBestMatchingAspect(
+        candidates: List<Dims>,
+        desiredRatio: Double,
+        capFastPool: Boolean
+    ): Dims? {
+        val distinct = candidates.distinct()
+        if (distinct.isEmpty()) return null
+
+        val matchingRatio = distinct.filter {
             abs(it.aspectRatio - desiredRatio) <= 0.08
         }
-        val pool = if (matchingRatio.isNotEmpty()) matchingRatio else allCandidates
+        val pool = if (matchingRatio.isNotEmpty()) matchingRatio else distinct
 
-        if (preferHiRes) {
+        if (!capFastPool) {
             return pool.maxBy { it.area }
         }
-
-        // Prefer highest resolution within fast-binned range (<= 20MP) to avoid HAL shutter lag;
-        // fall back to largest available if all sizes exceed 20MP.
         val fastPool = pool.filter { it.area <= 20_500_000L }
         return if (fastPool.isNotEmpty()) {
             fastPool.maxBy { it.area }

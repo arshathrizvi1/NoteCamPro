@@ -40,11 +40,13 @@ import com.notecam.pro.processing.NightStackProcessor
 import com.notecam.pro.processing.PendingVideoTarget
 import com.notecam.pro.processing.PhotoExifInfo
 import com.notecam.pro.processing.PhotoStyleFilter
+import com.notecam.pro.processing.SmoothnessLevel
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.roundToInt
 
 interface CameraControllerListener {
     fun onPreviewSizeChosen(previewSize: Dims, captureSize: Dims)
@@ -74,10 +76,11 @@ interface VideoEncoderBridge {
 }
 
 /**
- * Low-latency Camera2 controller v4.0 engineered for Redmi Note 14 (HyperOS / MediaTek):
- * - Pure EGL14 Dual-Surface Cinema Engine (live 60fps iPhone Styles + zero-stretch graded video)
- * - Hardware ISP anti-halo tuning (EDGE_MODE_OFF + ABERRATION_HQ + ANTIBANDING_AUTO)
- * - Native OpenCV 4.10.0 AlignMTB + Mertens Laplacian Pyramid HDR+ + Guided Photonic Engine
+ * Low-latency Camera2 controller v5.0 engineered for Redmi Note 14 (HyperOS / MediaTek):
+ * - Android 12+ (API 31+) Ultra-High-Resolution 108MP Sensor Pixel Mode + Zero-Downscale Hi-Res
+ * - Silky Photonic Pipeline (HQ hardware denoise + EDGE_MODE_OFF + OpenCV Domain-Transform)
+ * - Pure EGL14 Dual-Surface Cinema Engine (live 60fps 21 AI Styles + live silky smooth + zero-stretch)
+ * - Native OpenCV 4.10.0 AlignMTB + Mertens Laplacian Pyramid HDR+
  * - High-Bitrate 4K / 1080p60 HEVC & 10-bit HLG10 Video with CAMCORDER stereo AAC audio
  */
 class Camera2Controller(
@@ -142,10 +145,12 @@ class Camera2Controller(
     private var pendingRawImage: Image? = null
     private var burstTimeoutRunnable: Runnable? = null
 
-    // Video recording state
+    // Photo & Video stream state
     private var mediaRecorder: MediaRecorder? = null
     private var pendingVideoTarget: PendingVideoTarget? = null
     private var activePreviewSize: Dims = Dims(1440, 1080)
+    private var activePhotoCaptureSize: Dims = Dims(4000, 3000)
+    private var activePhotoRequiresMaxResMode: Boolean = false
     private var activeVideoSize: Dims = Dims(1920, 1080)
     private var activeVideoFpsRange: Pair<Int, Int> = Pair(30, 30)
     private var isHdr10VideoActive: Boolean = false
@@ -431,7 +436,7 @@ class Camera2Controller(
             lens.supportsHdr10Video
     }
 
-    private fun createPreviewSessionInternal(useHdr10: Boolean) {
+    private fun createPreviewSessionInternal(useHdr10: Boolean, forceStandardRes: Boolean = false) {
         val device = cameraDevice ?: return
         val lens = activeLens ?: return
         val handler = bgHandler ?: return
@@ -448,6 +453,7 @@ class Camera2Controller(
         val isVideoMode = currentSettings.mode == CameraMode.VIDEO
         val targetCaptureSize: Dims
         if (isVideoMode) {
+            activePhotoRequiresMaxResMode = false
             val (resolvedVideo, exactMatch) = ResolutionSelector.chooseVideoSize(
                 lens.videoSizes,
                 currentSettings.videoResolution
@@ -464,12 +470,19 @@ class Camera2Controller(
                 }
             }
         } else {
-            targetCaptureSize = ResolutionSelector.choosePhotoSize(
+            val allowHiResInMode = currentSettings.enableHiResPhoto &&
+                (currentSettings.mode == CameraMode.PHOTO || currentSettings.mode == CameraMode.PRO)
+            val photoSelection = ResolutionSelector.choosePhotoSizeWithMode(
                 standardSizes = lens.photoSizes,
                 hiResSizes = lens.hiResPhotoSizes,
+                ultraHiResSizes = if (forceStandardRes) emptyList() else lens.ultraHiResPhotoSizes,
                 targetAspect = currentSettings.aspectRatio,
-                preferHiRes = currentSettings.enableHiResPhoto
+                preferHiRes = allowHiResInMode
             )
+            targetCaptureSize = photoSelection.size
+            activePhotoCaptureSize = photoSelection.size
+            activePhotoRequiresMaxResMode = photoSelection.requiresMaxResPixelMode &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
         }
 
         val maxPreviewLong = if (isVideoMode && currentSettings.enableCinemaGpuVideo && !useHdr10) {
@@ -503,11 +516,12 @@ class Camera2Controller(
         outputSurfaces.add(previewSurface)
 
         if (!isVideoMode) {
+            val maxJpegBuffers = if (activePhotoRequiresMaxResMode || targetCaptureSize.area > 30_000_000L) 2 else 6
             jpegReader = ImageReader.newInstance(
                 targetCaptureSize.width,
                 targetCaptureSize.height,
                 ImageFormat.JPEG,
-                6
+                maxJpegBuffers
             ).apply {
                 setOnImageAvailableListener({ reader ->
                     val image = reader.acquireNextImage() ?: return@setOnImageAvailableListener
@@ -516,7 +530,9 @@ class Camera2Controller(
             }
             outputSurfaces.add(jpegReader!!.surface)
 
-            if (currentSettings.enableRawDng && lens.supportsRawDng &&
+            // Android 12+ MAXIMUM_RESOLUTION (108MP) CTS guarantees [PREVIEW, MAX_RES_JPEG] only — skip extra streams in MaxRes!
+            if (!activePhotoRequiresMaxResMode &&
+                currentSettings.enableRawDng && lens.supportsRawDng &&
                 (currentSettings.mode == CameraMode.PHOTO || currentSettings.mode == CameraMode.PRO)
             ) {
                 val map = activeCharacteristics?.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
@@ -538,7 +554,7 @@ class Camera2Controller(
             }
 
             // Lightweight YUV analyzer drives both Live AI Scene Detection & Live Histogram
-            if (currentSettings.enableHistogram || currentSettings.enableAiEngine) {
+            if (!activePhotoRequiresMaxResMode && (currentSettings.enableHistogram || currentSettings.enableAiEngine)) {
                 analyzerReader = ImageReader.newInstance(320, 240, ImageFormat.YUV_420_888, 2).apply {
                     setOnImageAvailableListener({ reader ->
                         val img = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
@@ -579,6 +595,15 @@ class Camera2Controller(
             }
 
             override fun onConfigureFailed(session: CameraCaptureSession) {
+                // Automatic recovery if vendor HAL rejects API 31+ MAXIMUM_RESOLUTION 108MP session
+                if (activePhotoRequiresMaxResMode && !forceStandardRes) {
+                    activePhotoRequiresMaxResMode = false
+                    postMain {
+                        listener.onStatusMessage("Using ${lens.maxStandardPhotoSize.megapixels.roundToInt()}MP Native HAL High-Res")
+                    }
+                    createPreviewSessionInternal(useHdr10 = false, forceStandardRes = true)
+                    return
+                }
                 // Retry without analyzer surface in case a lens caps concurrent stream count at 2
                 if (analyzerReader != null) {
                     analyzerReader?.close()
@@ -592,7 +617,18 @@ class Camera2Controller(
 
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val configs = outputSurfaces.map { OutputConfiguration(it) }
+                val jpegSurf = jpegReader?.surface
+                val configs = outputSurfaces.map { surface ->
+                    OutputConfiguration(surface).apply {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && activePhotoRequiresMaxResMode) {
+                            if (surface === jpegSurf) {
+                                addSensorPixelModeUsed(CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION)
+                            } else {
+                                addSensorPixelModeUsed(CameraMetadata.SENSOR_PIXEL_MODE_DEFAULT)
+                            }
+                        }
+                    }
+                }
                 val sessionConfig = SessionConfiguration(
                     SessionConfiguration.SESSION_REGULAR,
                     configs,
@@ -605,7 +641,12 @@ class Camera2Controller(
                 device.createCaptureSession(outputSurfaces, stateCallback, handler)
             }
         } catch (e: Exception) {
-            postMain { listener.onError("Failed to create capture session: ${e.message}") }
+            if (activePhotoRequiresMaxResMode && !forceStandardRes) {
+                activePhotoRequiresMaxResMode = false
+                createPreviewSessionInternal(useHdr10 = false, forceStandardRes = true)
+            } else {
+                postMain { listener.onError("Failed to create capture session: ${e.message}") }
+            }
         }
     }
 
@@ -947,8 +988,8 @@ class Camera2Controller(
     }
 
     /**
-     * Rapid 3-frame Zero-Shutter-Lag burst for default AI Photo mode (<200ms).
-     * Slashes MediaTek sensor noise before our AI Super-Detail & iPhone Vivid engine runs!
+     * Rapid 3-frame Zero-Shutter-Lag burst for default AI Photo mode.
+     * Combines Hardware HQ Denoise + EDGE_MODE_OFF + 3-frame alignment stack + OpenCV Silky Engine!
      */
     private fun executeSmartPhotoBurstCapture(
         device: CameraDevice,
@@ -960,16 +1001,16 @@ class Camera2Controller(
     ) {
         pendingMultiFramePhoto = true
         pendingBurstTargetCount = 3
-        scheduleBurstTimeout(4200L)
-        postMain { listener.onProcessingStateChanged(true, "AI Smart Burst...") }
+        scheduleBurstTimeout(4800L)
+        postMain { listener.onProcessingStateChanged(true, "AI Silky Burst...") }
 
         try {
+            val useHqNoiseReduction = currentSettings.smoothnessLevel != SmoothnessLevel.OFF
             val requests = (0 until 3).map {
                 device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
                     addTarget(reader.surface)
                     applyCommonRequestParams(this, lens, isStillCapture = true)
-                    // Avoid double-smearing: fast ISP denoise + our 3-frame median stack preserves crisp micro-detail!
-                    if (lens.noiseReductionModes.contains(CaptureRequest.NOISE_REDUCTION_MODE_FAST)) {
+                    if (!useHqNoiseReduction && lens.noiseReductionModes.contains(CaptureRequest.NOISE_REDUCTION_MODE_FAST)) {
                         set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_FAST)
                     }
                     set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation)
@@ -991,17 +1032,45 @@ class Camera2Controller(
         jpegOrientation: Int,
         handler: Handler
     ) {
+        val isHiResCapture = currentSettings.enableHiResPhoto &&
+            (currentSettings.mode == CameraMode.PHOTO || currentSettings.mode == CameraMode.PRO)
         pendingBurstTargetCount = 1
-        scheduleBurstTimeout(4000L)
+        scheduleBurstTimeout(if (isHiResCapture || activePhotoRequiresMaxResMode) 9000L else 4200L)
+        if (isHiResCapture) {
+            val mp = activePhotoCaptureSize.megapixels.roundToInt().coerceAtLeast(1)
+            postMain { listener.onProcessingStateChanged(true, "Capturing ${mp}MP Ultra-HD...") }
+        }
 
         try {
             val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
             builder.addTarget(reader.surface)
-            val captureRaw = currentSettings.enableRawDng && rawReader != null && lens.supportsRawDng
+            val captureRaw = !activePhotoRequiresMaxResMode &&
+                currentSettings.enableRawDng && rawReader != null && lens.supportsRawDng
             if (captureRaw) {
                 builder.addTarget(rawReader!!.surface)
             }
             applyCommonRequestParams(builder, lens, isStillCapture = true)
+            if (activePhotoRequiresMaxResMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                builder.set(
+                    CaptureRequest.SENSOR_PIXEL_MODE,
+                    CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION
+                )
+                if (!lens.supportsZoomRatio) {
+                    val maxArray = activeCharacteristics?.get(
+                        CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE_MAXIMUM_RESOLUTION
+                    )
+                    if (maxArray != null) {
+                        val crop = FocusCoordinateMapper.computeZoomCropRegion(
+                            SensorRect(maxArray.left, maxArray.top, maxArray.right, maxArray.bottom),
+                            currentZoomRatio
+                        )
+                        builder.set(
+                            CaptureRequest.SCALER_CROP_REGION,
+                            Rect(crop.left, crop.top, crop.right, crop.bottom)
+                        )
+                    }
+                }
+            }
             builder.set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation)
             builder.set(CaptureRequest.JPEG_QUALITY, 100.toByte())
 
@@ -1026,7 +1095,10 @@ class Camera2Controller(
                     ) {
                         cancelBurstTimeout()
                         isCapturing.set(false)
-                        postMain { listener.onError("Capture failed — please try again") }
+                        postMain {
+                            listener.onProcessingStateChanged(false, null)
+                            listener.onError("Capture failed — please try again")
+                        }
                     }
                 },
                 handler
@@ -1034,7 +1106,10 @@ class Camera2Controller(
         } catch (e: Exception) {
             cancelBurstTimeout()
             isCapturing.set(false)
-            postMain { listener.onError("Capture error: ${e.message}") }
+            postMain {
+                listener.onProcessingStateChanged(false, null)
+                listener.onError("Capture error: ${e.message}")
+            }
         }
     }
 
@@ -1138,15 +1213,16 @@ class Camera2Controller(
     ) {
         val frameCount = 4
         pendingBurstTargetCount = frameCount
-        scheduleBurstTimeout(6000L)
+        scheduleBurstTimeout(6500L)
         postMain { listener.onProcessingStateChanged(true, "Capturing 4-Frame Night Stack...") }
 
         try {
+            val useHqNoiseReduction = currentSettings.smoothnessLevel != SmoothnessLevel.OFF
             val requests = (0 until frameCount).map {
                 device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
                     addTarget(reader.surface)
                     applyCommonRequestParams(this, lens, isStillCapture = true)
-                    if (lens.noiseReductionModes.contains(CaptureRequest.NOISE_REDUCTION_MODE_FAST)) {
+                    if (!useHqNoiseReduction && lens.noiseReductionModes.contains(CaptureRequest.NOISE_REDUCTION_MODE_FAST)) {
                         set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_FAST)
                     }
                     set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation)
@@ -1190,6 +1266,7 @@ class Camera2Controller(
         val exif = pendingBurstMeta
         val s = currentSettings
         val lensSnapshot = activeLens
+        val captureDimsSnapshot = activePhotoCaptureSize
         isCapturing.set(false)
 
         if (frames.isEmpty()) {
@@ -1199,6 +1276,7 @@ class Camera2Controller(
 
         val mirror = (lensSnapshot?.isFrontFacing == true) && s.mirrorFrontCamera
         val filterIntensity = s.filterIntensity / 100f
+        val preserveFullRes = s.enableHiResPhoto && (mode == CameraMode.PHOTO || mode == CameraMode.PRO)
 
         processingExecutor.execute {
             try {
@@ -1230,7 +1308,7 @@ class Camera2Controller(
                         suffix = "_HDR"
                     }
                     mode == CameraMode.NIGHT && frames.size >= 2 -> {
-                        postMain { listener.onProcessingStateChanged(true, "OpenCV 4-Frame Night Denoise...") }
+                        postMain { listener.onProcessingStateChanged(true, "OpenCV 4-Frame Silky Night...") }
                         baseMergedBytes = NightStackProcessor.stackJpegBurst(
                             frames = frames,
                             jpegQuality = 100,
@@ -1239,7 +1317,7 @@ class Camera2Controller(
                         suffix = "_NIGHT"
                     }
                     wasMultiFramePhoto && frames.size >= 2 -> {
-                        postMain { listener.onProcessingStateChanged(true, "Photonic Engine (${s.photoFilter.displayName})...") }
+                        postMain { listener.onProcessingStateChanged(true, "Silky Photonic (${s.photoFilter.displayName})...") }
                         baseMergedBytes = NightStackProcessor.stackJpegBurst(
                             frames = frames,
                             jpegQuality = 100,
@@ -1248,15 +1326,23 @@ class Camera2Controller(
                         suffix = if (s.photoFilter != PhotoStyleFilter.ORIGINAL) "_${s.photoFilter.shortBadge.replace(" ", "")}" else "_AI"
                     }
                     else -> {
-                        if (s.enableAiEngine || s.photoFilter != PhotoStyleFilter.ORIGINAL) {
-                            postMain { listener.onProcessingStateChanged(true, "Applying ${s.photoFilter.displayName}...") }
+                        val mp = captureDimsSnapshot.megapixels.roundToInt().coerceAtLeast(1)
+                        if (preserveFullRes) {
+                            postMain { listener.onProcessingStateChanged(true, "Processing ${mp}MP Silky Ultra-HD...") }
+                        } else if (s.enableAiEngine || s.photoFilter != PhotoStyleFilter.ORIGINAL || s.smoothnessLevel != SmoothnessLevel.OFF) {
+                            postMain { listener.onProcessingStateChanged(true, "Silky ${s.photoFilter.displayName}...") }
                         }
                         baseMergedBytes = frames.last()
-                        suffix = if (mode == CameraMode.PRO) "_PRO" else ""
+                        suffix = when {
+                            preserveFullRes -> "_${mp}MP"
+                            mode == CameraMode.PRO -> "_PRO"
+                            else -> ""
+                        }
                     }
                 }
 
-                // Step 2: Single-pass Upright Rotation + Mirror + Exact Aspect Crop + Halo-Free Guided Photonic Engine
+                // Step 2: Single-pass Upright Rotation + Mirror + Exact Aspect Crop + Silky Photonic Engine
+                // When preserveFullRes is true, OpenCV processes 50MP/108MP natively in C++ strips with ZERO downscaling!
                 val (finalBytes, detectedScene) = AiPhotoEngine.enhanceJpeg(
                     jpegBytes = baseMergedBytes,
                     rotationDegrees = rotationDegrees,
@@ -1265,13 +1351,24 @@ class Camera2Controller(
                     enableAi = s.enableAiEngine,
                     aiStrength = s.aiStrength,
                     sharpnessProfile = s.sharpnessProfile,
+                    smoothnessLevel = s.smoothnessLevel,
                     filter = s.photoFilter,
                     filterIntensity = filterIntensity,
-                    jpegQuality = s.jpegQuality
+                    jpegQuality = s.jpegQuality,
+                    preserveFullResolution = preserveFullRes
                 )
 
+                val outBounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeByteArray(finalBytes, 0, finalBytes.size, outBounds)
+                val savedMp = if (outBounds.outWidth > 0 && outBounds.outHeight > 0) {
+                    ((outBounds.outWidth.toLong() * outBounds.outHeight.toLong()) / 1_000_000.0).roundToInt()
+                } else {
+                    0
+                }
+
                 val label = buildString {
-                    if (s.enableAiEngine) append("${detectedScene.badge} · ")
+                    if (preserveFullRes && savedMp >= 16) append("${savedMp}MP · ")
+                    else if (s.enableAiEngine) append("${detectedScene.badge} · ")
                     append(s.photoFilter.displayName)
                     append(" Saved")
                 }

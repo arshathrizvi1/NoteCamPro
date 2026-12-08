@@ -216,4 +216,104 @@ class AiPhotoEngineTest {
         }
         assertEquals(AiSceneType.LANDSCAPE, AiPhotoEngine.analyzeScene(skyPixels, 32, 32).scene)
     }
+
+    @Test
+    fun silkySmoothness_reducesFlatSensorGrainWhilePreservingSharpEdge() {
+        val w = 48
+        val h = 32
+        val pixels = IntArray(w * h) { i ->
+            val x = i % w
+            val y = i / w
+            val noise = if (((x + y) and 1) == 0) 14 else -14
+            val base = if (x < w / 2) 60 else 205
+            val v = (base + noise).coerceIn(0, 255)
+            rgb(v, v, v)
+        }
+
+        fun regionVariance(arr: IntArray, xStart: Int, xEnd: Int): Double {
+            var sum = 0.0
+            var sumSq = 0.0
+            var count = 0
+            for (y in 4 until h - 4) {
+                for (x in xStart until xEnd) {
+                    val v = luma(arr[y * w + x])
+                    sum += v
+                    sumSq += v * v
+                    count++
+                }
+            }
+            val mean = sum / count
+            return (sumSq / count) - mean * mean
+        }
+
+        val beforeVar = regionVariance(pixels, 4, w / 2 - 4)
+
+        AiPhotoEngine.enhancePixelsInPlace(
+            pixels = pixels,
+            width = w,
+            height = h,
+            enableAi = false,
+            aiStrength = AiEnhanceStrength.NATURAL,
+            filter = PhotoStyleFilter.ORIGINAL,
+            filterIntensity = 0f,
+            sharpnessProfile = SharpnessProfile.NATURAL_SOFT,
+            smoothnessLevel = SmoothnessLevel.IPHONE_SILKY
+        )
+
+        val afterVar = regionVariance(pixels, 4, w / 2 - 4)
+        assertTrue(
+            "Expected iPhone Silky smoothness to significantly reduce flat grain variance ($beforeVar -> $afterVar)",
+            afterVar < beforeVar * 0.45
+        )
+
+        val midY = h / 2
+        val darkEdge = luma(pixels[midY * w + (w / 2 - 1)])
+        val brightEdge = luma(pixels[midY * w + (w / 2)])
+        assertTrue(
+            "Expected sharp edge contrast preserved across boundary (dark=$darkEdge, bright=$brightEdge)",
+            brightEdge - darkEdge > 110.0
+        )
+    }
+
+    @Test
+    fun all22Filters_executeCleanlyWithDistinctColorSignatures() {
+        assertEquals(22, PhotoStyleFilter.entries.size)
+        assertTrue(PhotoStyleFilter.AI_AUTO_MAGIC.isAdaptiveAi)
+
+        val w = 24
+        val h = 24
+        val baseImage = IntArray(w * h) { i ->
+            val y = i / w
+            if (y < h / 2) rgb(115, 155, 200) else rgb(198, 152, 128)
+        }
+
+        val results = mutableMapOf<PhotoStyleFilter, Int>()
+        for (style in PhotoStyleFilter.entries) {
+            val copy = baseImage.copyOf()
+            AiPhotoEngine.enhancePixelsInPlace(
+                pixels = copy,
+                width = w,
+                height = h,
+                enableAi = true,
+                aiStrength = AiEnhanceStrength.BALANCED,
+                filter = style,
+                filterIntensity = 0.85f,
+                sharpnessProfile = SharpnessProfile.NATURAL_SOFT,
+                smoothnessLevel = SmoothnessLevel.IPHONE_SILKY
+            )
+            results[style] = copy[18 * w + 12]
+        }
+
+        // Amber Glow must be noticeably warmer (higher R - B) than Vivid Cool
+        val amberPx = results[PhotoStyleFilter.AMBER_GLOW]!!
+        val coolPx = results[PhotoStyleFilter.VIVID_COOL]!!
+        val amberWarmth = ((amberPx shr 16) and 0xFF) - (amberPx and 0xFF)
+        val coolWarmth = ((coolPx shr 16) and 0xFF) - (coolPx and 0xFF)
+        assertTrue("Expected Amber Glow ($amberWarmth) warmer than Vivid Cool ($coolWarmth)", amberWarmth > coolWarmth + 12)
+
+        // Luminous must have brighter mid-skin tones than Dramatic
+        val lumLuma = luma(results[PhotoStyleFilter.LUMINOUS_SKIN]!!)
+        val dramaLuma = luma(results[PhotoStyleFilter.DRAMATIC]!!)
+        assertTrue("Expected Luminous ($lumLuma) brighter than Dramatic ($dramaLuma)", lumLuma > dramaLuma + 5.0)
+    }
 }

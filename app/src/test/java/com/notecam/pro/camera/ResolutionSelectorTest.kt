@@ -120,4 +120,44 @@ class ResolutionSelectorTest {
         assertEquals(270, ResolutionSelector.computeJpegOrientation(270, 0, isFrontFacing = true))
         assertEquals(180, ResolutionSelector.computeJpegOrientation(270, 90, isFrontFacing = true))
     }
+
+    @Test
+    fun photoSelectionWithMode_unlocks108MpUltraHiResWithMaxResPixelModeWhenHalExposesIt() {
+        val standardHiRes50Mp = listOf(Dims(8160, 6144)) // 50MP standard HAL map
+        val ultraHiRes108Mp = listOf(Dims(12000, 9000))  // 108MP API 31+ MAX_RESOLUTION map
+
+        val hiResSelection = ResolutionSelector.choosePhotoSizeWithMode(
+            standardSizes = redmiNote14PhotoSizes,
+            hiResSizes = standardHiRes50Mp,
+            ultraHiResSizes = ultraHiRes108Mp,
+            targetAspect = AspectRatioOption.RATIO_4_3,
+            preferHiRes = true
+        )
+        assertEquals(Dims(12000, 9000), hiResSelection.size)
+        assertTrue(hiResSelection.requiresMaxResPixelMode)
+
+        val fastSelection = ResolutionSelector.choosePhotoSizeWithMode(
+            standardSizes = redmiNote14PhotoSizes,
+            hiResSizes = standardHiRes50Mp,
+            ultraHiResSizes = ultraHiRes108Mp,
+            targetAspect = AspectRatioOption.RATIO_4_3,
+            preferHiRes = false
+        )
+        assertEquals(Dims(4000, 3000), fastSelection.size)
+        assertFalse(fastSelection.requiresMaxResPixelMode)
+    }
+
+    @Test
+    fun photoSelectionWithMode_fallsBackTo50MpStandardHiResWhenUltraHiResEmpty() {
+        val standardHiRes50Mp = listOf(Dims(8160, 6144))
+        val selection = ResolutionSelector.choosePhotoSizeWithMode(
+            standardSizes = redmiNote14PhotoSizes,
+            hiResSizes = standardHiRes50Mp,
+            ultraHiResSizes = emptyList(),
+            targetAspect = AspectRatioOption.RATIO_4_3,
+            preferHiRes = true
+        )
+        assertEquals(Dims(8160, 6144), selection.size)
+        assertFalse(selection.requiresMaxResPixelMode)
+    }
 }
