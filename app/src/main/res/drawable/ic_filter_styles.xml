@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Classic 3-overlapping-circle iPhone filter icon -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M12,4.5 A4.5,4.5 0 1,0 12,13.5 A4.5,4.5 0 1,0 12,4.5 Z"
+        android:strokeColor="#FFC107"
+        android:strokeWidth="1.7" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M8.5,11.2 A4.5,4.5 0 1,0 8.5,20.2 A4.5,4.5 0 1,0 8.5,11.2 Z"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.7" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M15.5,11.2 A4.5,4.5 0 1,0 15.5,20.2 A4.5,4.5 0 1,0 15.5,11.2 Z"
+        android:strokeColor="#80D8FF"
+        android:strokeWidth="1.7" />
+</vector>

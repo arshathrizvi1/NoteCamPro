@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Outer titanium lens barrel -->
+    <path
+        android:fillColor="#272B35"
+        android:pathData="M54,24 A30,30 0 1,0 54,84 A30,30 0 1,0 54,24 Z" />
+    <!-- Precision amber accent ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,27 A27,27 0 1,0 54,81 A27,27 0 1,0 54,27 Z"
+        android:strokeColor="#FFC107"
+        android:strokeWidth="2.4" />
+    <!-- Inner dark glass optic -->
+    <path
+        android:fillColor="#0D1017"
+        android:pathData="M54,32 A22,22 0 1,0 54,76 A22,22 0 1,0 54,32 Z" />
+    <!-- Deep optical coating ring -->
+    <path
+        android:fillColor="#162238"
+        android:pathData="M54,39 A15,15 0 1,0 54,69 A15,15 0 1,0 54,39 Z" />
+    <!-- Aperture core -->
+    <path
+        android:fillColor="#07090D"
+        android:pathData="M54,45 A9,9 0 1,0 54,63 A9,9 0 1,0 54,45 Z" />
+    <!-- Lens specular glints -->
+    <path
+        android:fillColor="#88FFFFFF"
+        android:pathData="M45,42 A3.6,3.6 0 1,0 45,49.2 A3.6,3.6 0 1,0 45,42 Z" />
+    <path
+        android:fillColor="#CCFFC107"
+        android:pathData="M61,58 A2.2,2.2 0 1,0 61,62.4 A2.2,2.2 0 1,0 61,58 Z" />
+</vector>
