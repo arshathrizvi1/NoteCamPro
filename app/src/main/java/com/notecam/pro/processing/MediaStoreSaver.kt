@@ -139,7 +139,7 @@ object MediaStoreSaver {
         }
     }
 
-    fun finalizeVideoTarget(context: Context, target: PendingVideoTarget, succeeded: Boolean) {
+    fun finalizeVideoTarget(context: Context, target: PendingVideoTarget, succeeded: Boolean): Long? {
         try {
             target.pfd?.close()
         } catch (_: Exception) {
@@ -147,19 +147,43 @@ object MediaStoreSaver {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val resolver = context.contentResolver
             if (succeeded) {
-                val done = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
+                val verifiedDurationMs = probeVideoDurationMs(context, target.uri)
+                val done = ContentValues().apply {
+                    put(MediaStore.Video.Media.IS_PENDING, 0)
+                    if (verifiedDurationMs != null && verifiedDurationMs > 0L) {
+                        put(MediaStore.Video.Media.DURATION, verifiedDurationMs)
+                    }
+                }
                 try {
                     resolver.update(target.uri, done, null, null)
                 } catch (_: Exception) {
                 }
+                return verifiedDurationMs
             } else {
                 try {
                     resolver.delete(target.uri, null, null)
                 } catch (_: Exception) {
                 }
+                return null
             }
         } else if (!succeeded) {
             target.legacyFile?.delete()
+            return null
+        } else {
+            return probeVideoDurationMs(context, target.uri)
+        }
+    }
+
+    private fun probeVideoDurationMs(context: Context, uri: Uri): Long? {
+        val mmr = android.media.MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(context, uri)
+            val durStr = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
+            durStr?.toLongOrNull()?.takeIf { it in 1L..86_400_000L }
+        } catch (_: Exception) {
+            null
+        } finally {
+            try { mmr.release() } catch (_: Exception) {}
         }
     }
 

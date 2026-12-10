@@ -233,8 +233,9 @@
                     android:layout_weight="1"
                     android:max="100"
                     android:progress="80"
-                    android:progressTint="@color/amber_accent"
-                    android:thumbTint="@color/amber_accent" />
+                    android:progressDrawable="@drawable/seekbar_pro_track"
+                    android:splitTrack="false"
+                    android:thumb="@drawable/seekbar_pro_thumb" />
 
                 <TextView
                     android:id="@+id/txtEditorFilterInt"
@@ -297,8 +298,9 @@
                     android:layout_weight="1"
                     android:max="100"
                     android:progress="50"
-                    android:progressTint="@color/amber_accent"
-                    android:thumbTint="@color/amber_accent" />
+                    android:progressDrawable="@drawable/seekbar_pro_track"
+                    android:splitTrack="false"
+                    android:thumb="@drawable/seekbar_pro_thumb" />
 
                 <TextView
                     android:id="@+id/txtEditorTuneVal"

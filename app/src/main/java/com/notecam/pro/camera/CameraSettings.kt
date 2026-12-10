@@ -67,6 +67,7 @@ enum class AebMode(val label: String, val shortBadge: String, val frameCount: In
 }
 
 enum class VideoResolutionOption(val label: String, val width: Int, val height: Int) {
+    AUTO_MAX("Auto Max", 0, 0),
     UHD_4K("4K UHD", 3840, 2160),
     QHD_2K("2K QHD", 2560, 1440),
     FHD_1080P("1080p", 1920, 1080),
@@ -74,6 +75,7 @@ enum class VideoResolutionOption(val label: String, val width: Int, val height: 
 }
 
 enum class VideoFpsOption(val label: String, val fps: Int) {
+    FPS_AUTO("Auto Max", 0),
     FPS_30("30fps", 30),
     FPS_60("60fps", 60)
 }
@@ -105,11 +107,11 @@ data class CameraSettings(
     val gridType: GridType = GridType.THIRDS,
     val timerSeconds: Int = 0,
     val jpegQuality: Int = 98,
-    val videoResolution: VideoResolutionOption = VideoResolutionOption.UHD_4K,
-    val videoFps: VideoFpsOption = VideoFpsOption.FPS_60,
-    val videoCodec: VideoCodecOption = VideoCodecOption.HEVC_H265,
+    val videoResolution: VideoResolutionOption = VideoResolutionOption.AUTO_MAX,
+    val videoFps: VideoFpsOption = VideoFpsOption.FPS_AUTO,
+    val videoCodec: VideoCodecOption = VideoCodecOption.AVC_H264,
     val videoBitrate: VideoBitrateOption = VideoBitrateOption.MBPS_30,
-    // v5.0 Studio OpenCV Silky Photonic Engine + 108MP Max-Res + EGL14 Cinema Video Engine
+    // v7.0 Flagship Triple-Camera Studio + Verified Auto-Max Video + iPhone Silky Engine
     val photoFilter: PhotoStyleFilter = PhotoStyleFilter.IPHONE_VIVID,
     val filterIntensity: Int = 82,
     val enableAiEngine: Boolean = true,
@@ -129,7 +131,7 @@ data class CameraSettings(
     val enableHistogram: Boolean = false,
     val enableFocusPeaking: Boolean = false,
     val enableZebraStripes: Boolean = false,
-    // v6.0 Complete Pro Studio Suite
+    // Pro Studio Suite
     val enableFalseColor: Boolean = false,
     val enableAudioMeter: Boolean = true,
     val cinemaFrameGuide: CinemaFrameGuide = CinemaFrameGuide.NONE,
@@ -158,7 +160,7 @@ data class CameraSettings(
 
 class CameraSettingsStore(context: Context) {
     private val prefs: SharedPreferences =
-        context.getSharedPreferences("notecam_pro_prefs_v6", Context.MODE_PRIVATE)
+        context.getSharedPreferences("notecam_pro_prefs_v7", Context.MODE_PRIVATE)
 
     fun load(): CameraSettings {
         val loadedGrade = ProColorGrade(
@@ -177,9 +179,9 @@ class CameraSettingsStore(context: Context) {
             gridType = enumValueOrDefault(prefs.getString("grid", null), GridType.THIRDS),
             timerSeconds = prefs.getInt("timer", 0).takeIf { it in listOf(0, 3, 5, 10) } ?: 0,
             jpegQuality = prefs.getInt("jpeg_quality", 98).coerceIn(85, 100),
-            videoResolution = enumValueOrDefault(prefs.getString("video_res", null), VideoResolutionOption.UHD_4K),
-            videoFps = enumValueOrDefault(prefs.getString("video_fps", null), VideoFpsOption.FPS_60),
-            videoCodec = enumValueOrDefault(prefs.getString("video_codec", null), VideoCodecOption.HEVC_H265),
+            videoResolution = enumValueOrDefault(prefs.getString("video_res", null), VideoResolutionOption.AUTO_MAX),
+            videoFps = enumValueOrDefault(prefs.getString("video_fps", null), VideoFpsOption.FPS_AUTO),
+            videoCodec = enumValueOrDefault(prefs.getString("video_codec", null), VideoCodecOption.AVC_H264),
             videoBitrate = enumValueOrDefault(prefs.getString("video_bitrate", null), VideoBitrateOption.MBPS_30),
             photoFilter = enumValueOrDefault(prefs.getString("photo_filter", null), PhotoStyleFilter.IPHONE_VIVID),
             filterIntensity = prefs.getInt("filter_intensity", 82).coerceIn(0, 100),

@@ -66,12 +66,13 @@ interface CameraControllerListener {
     fun onTimeLapseProgress(frameCount: Int) {}
     fun onLongExposureProgress(isActive: Boolean, framesCaptured: Int, elapsedSec: Float, totalSec: Int) {}
     fun onAiSceneUpdated(scene: AiSceneType)
+    fun onLensOpenFailedFallback(failedLens: CameraLensInfo) {}
     fun onStatusMessage(message: String)
     fun onError(message: String)
 }
 
 interface VideoEncoderBridge {
-    fun startEncoder(
+    fun prepareEncoder(
         recorderSurface: Surface,
         videoWidth: Int,
         videoHeight: Int,
@@ -81,8 +82,9 @@ interface VideoEncoderBridge {
         onTimeLapseFrameEncoded: ((Int) -> Unit)? = null
     ): Boolean
 
+    fun beginEncoding()
     fun setEncoderPaused(paused: Boolean)
-    fun stopEncoder()
+    fun stopEncoder(): Int
 }
 
 /**
@@ -130,6 +132,7 @@ class Camera2Controller(
     @Volatile private var lastStatsUpdateMs: Long = 0L
     @Volatile private var lastTapNormX: Float = 0.5f
     @Volatile private var lastTapNormY: Float = 0.44f
+    @Volatile private var isSuperMacroAssistActive: Boolean = false
 
     // Burst / AEB / capture coordination
     private val isCapturing = AtomicBoolean(false)
@@ -268,14 +271,22 @@ class Camera2Controller(
                             openCloseLock.release()
                             camera.close()
                             cameraDevice = null
-                            postMain { listener.onError("Camera HAL error ($error). Tap switch lens to recover.") }
+                            if (lens.isAuxiliaryDiscovered || lens.role == LensRole.MACRO || lens.role == LensRole.ULTRA_WIDE) {
+                                postMain { listener.onLensOpenFailedFallback(lens) }
+                            } else {
+                                postMain { listener.onError("Camera HAL error ($error). Tap switch lens to recover.") }
+                            }
                         }
                     },
                     handler
                 )
             } catch (e: Exception) {
                 openCloseLock.release()
-                postMain { listener.onError("Failed to open camera: ${e.message}") }
+                if (lens.isAuxiliaryDiscovered || lens.role == LensRole.MACRO || lens.role == LensRole.ULTRA_WIDE) {
+                    postMain { listener.onLensOpenFailedFallback(lens) }
+                } else {
+                    postMain { listener.onError("Failed to open camera: ${e.message}") }
+                }
             }
         }
     }
@@ -368,6 +379,13 @@ class Camera2Controller(
         val handler = bgHandler ?: return
         handler.removeCallbacks(pendingZoomRunnable)
         handler.post(pendingZoomRunnable)
+    }
+
+    fun setSuperMacroAssist(enabled: Boolean) {
+        if (isSuperMacroAssistActive == enabled) return
+        isSuperMacroAssistActive = enabled
+        val handler = bgHandler ?: return
+        handler.post { applyRepeatingPreviewRequest() }
     }
 
     fun tapToFocus(touchX: Float, touchY: Float, viewWidth: Int, viewHeight: Int, lockAfterFocus: Boolean) {
@@ -490,20 +508,33 @@ class Camera2Controller(
         val targetCaptureSize: Dims
         if (isVideoMode) {
             activePhotoRequiresMaxResMode = false
-            val (resolvedVideo, exactMatch) = ResolutionSelector.chooseVideoSize(
-                lens.videoSizes,
+            val isTimeLapse = currentSettings.mode == CameraMode.TIMELAPSE
+            val requestedResOpt = if (isTimeLapse &&
+                (currentSettings.videoResolution == VideoResolutionOption.AUTO_MAX ||
+                    currentSettings.videoResolution == VideoResolutionOption.UHD_4K ||
+                    currentSettings.videoResolution == VideoResolutionOption.QHD_2K)
+            ) {
+                VideoResolutionOption.FHD_1080P
+            } else {
                 currentSettings.videoResolution
+            }
+            val requestedFpsOpt = if (isTimeLapse) VideoFpsOption.FPS_30 else currentSettings.videoFps
+            val (resolvedVideo, resolvedFps, exactMatch) = ResolutionSelector.chooseVerifiedVideoConfig(
+                verifiedProfiles = lens.verifiedVideoProfiles,
+                fallbackVideoSizes = lens.videoSizes,
+                availableFpsRanges = lens.fpsRanges,
+                requestedResolution = requestedResOpt,
+                requestedFps = requestedFpsOpt
             )
             activeVideoSize = resolvedVideo
-            val requestedFps = if (currentSettings.mode == CameraMode.TIMELAPSE) 30 else currentSettings.videoFps.fps
             activeVideoFpsRange = ResolutionSelector.chooseVideoFpsRange(
                 lens.fpsRanges,
-                requestedFps
+                resolvedFps
             )
             targetCaptureSize = resolvedVideo
-            if (!exactMatch && currentSettings.videoResolution == VideoResolutionOption.UHD_4K) {
+            if (!exactMatch && currentSettings.videoResolution == VideoResolutionOption.UHD_4K && !isTimeLapse) {
                 postMain {
-                    listener.onStatusMessage("Chipset caps video at ${resolvedVideo.height}p — High-Bitrate ${currentSettings.videoCodec.shortLabel} Cinema active")
+                    listener.onStatusMessage("Hardware max video: ${resolvedVideo.height}p ${activeVideoFpsRange.second}fps (${currentSettings.videoCodec.shortLabel})")
                 }
             }
         } else {
@@ -822,10 +853,12 @@ class Camera2Controller(
                 s.manualFocusDistance.coerceIn(0f, lens.minFocusDistance)
             )
         } else if (!isAeAfLocked) {
-            val afMode = if (isVideoLike) {
-                CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
-            } else {
-                CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+            val availAf = activeCharacteristics?.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: IntArray(0)
+            val afMode = when {
+                isSuperMacroAssistActive && !isVideoLike && availAf.contains(CaptureRequest.CONTROL_AF_MODE_MACRO) ->
+                    CaptureRequest.CONTROL_AF_MODE_MACRO
+                isVideoLike -> CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+                else -> CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
             }
             builder.set(CaptureRequest.CONTROL_AF_MODE, afMode)
         }
@@ -1916,14 +1949,19 @@ class Camera2Controller(
     /**
      * Zero-lag, zero-stretch EGL14 Cinema Video & Time-Lapse Recording:
      * Renders every frame through our calibrated ACES Filmic + 22 Styles + Pro Color Grade + .cube LUT shader
-     * straight into MediaRecorder's hardware encoder Surface with exact nanosecond PTS sync!
+     * straight into MediaRecorder's hardware encoder Surface with CLOCK_MONOTONIC PTS sync!
+     *
+     * CRITICAL LIFECYCLE ORDER:
+     * 1. prepareEncoder(...) creates the EGL window surface with frame emission PAUSED (zero premature frames)
+     * 2. recorder.start() starts Audio + Video muxer cleanly at t = System.nanoTime()
+     * 3. beginEncoding() immediately begins emitting CLOCK_MONOTONIC-normalized frames in lockstep with audio!
      */
     private fun startEglCinemaRecording(lens: CameraLensInfo, isTimeLapse: Boolean = false): Boolean {
         val bridge = videoEncoderBridge ?: return false
         val target = MediaStoreSaver.createVideoTarget(context) ?: return false
         val videoSize = activeVideoSize
-        val videoFps = if (isTimeLapse) 30 else activeVideoFpsRange.second.coerceAtLeast(30)
-        val safeBitrate = computeSafeBitrate(videoSize, currentSettings.videoBitrate.bps)
+        val videoFps = if (isTimeLapse) 30 else activeVideoFpsRange.second.coerceAtLeast(24)
+        val safeBitrate = computeSafeBitrate(videoSize, videoFps, currentSettings.videoBitrate.bps)
         val orientationHint = PreviewTransformCalculator.computeEglVideoOrientationHint(deviceOrientationDegrees)
 
         val recorder = prepareMediaRecorderWithAudioFallback(
@@ -1942,7 +1980,7 @@ class Camera2Controller(
         val flipHorizontal = lens.isFrontFacing && !currentSettings.mirrorFrontCamera
         lastTimeLapseFrameCount = 0
         val tlInterval = if (isTimeLapse) currentSettings.timeLapseInterval.intervalMs else 0L
-        val attached = bridge.startEncoder(
+        val prepared = bridge.prepareEncoder(
             recorderSurface = recorder.surface,
             videoWidth = videoSize.width,
             videoHeight = videoSize.height,
@@ -1954,7 +1992,7 @@ class Camera2Controller(
                 listener.onTimeLapseProgress(count)
             } else null
         )
-        if (!attached) {
+        if (!prepared) {
             try { recorder.release() } catch (_: Exception) {}
             MediaStoreSaver.finalizeVideoTarget(context, target, succeeded = false)
             return false
@@ -1962,6 +2000,7 @@ class Camera2Controller(
 
         return try {
             recorder.start()
+            bridge.beginEncoding()
             mediaRecorder = recorder
             pendingVideoTarget = target
             isEglVideoRecording = true
@@ -2005,8 +2044,8 @@ class Camera2Controller(
         )
 
         val videoSize = activeVideoSize
-        val videoFps = activeVideoFpsRange.second.coerceAtLeast(30)
-        val safeBitrate = computeSafeBitrate(videoSize, currentSettings.videoBitrate.bps)
+        val videoFps = activeVideoFpsRange.second.coerceAtLeast(24)
+        val safeBitrate = computeSafeBitrate(videoSize, videoFps, currentSettings.videoBitrate.bps)
 
         val recorder = prepareMediaRecorderWithAudioFallback(
             target = target,
@@ -2111,10 +2150,11 @@ class Camera2Controller(
         }
     }
 
-    private fun computeSafeBitrate(videoSize: Dims, requestedBps: Int): Int = when {
-        videoSize.height <= 720 -> requestedBps.coerceAtMost(20_000_000)
-        videoSize.height <= 1080 -> requestedBps.coerceAtMost(50_000_000)
-        else -> requestedBps
+    private fun computeSafeBitrate(videoSize: Dims, videoFps: Int, requestedBps: Int): Int = when {
+        videoSize.height <= 720 -> requestedBps.coerceAtMost(14_000_000)
+        videoSize.height <= 1080 -> requestedBps.coerceAtMost(if (videoFps >= 55) 30_000_000 else 22_000_000)
+        videoSize.height <= 1440 -> requestedBps.coerceAtMost(36_000_000)
+        else -> requestedBps.coerceAtMost(50_000_000)
     }
 
     private fun prepareMediaRecorderWithAudioFallback(
@@ -2131,7 +2171,7 @@ class Camera2Controller(
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
 
-        // Prefer CAMCORDER stereo directional camera mics (256kbps 48kHz), fallback cleanly to MIC mono
+        // Prefer CAMCORDER stereo directional mics (256kbps 48kHz), fallback to MIC mono
         val audioConfigs = if (hasAudio) {
             listOf(
                 Triple(MediaRecorder.AudioSource.CAMCORDER, 2, 256_000),
@@ -2141,55 +2181,65 @@ class Camera2Controller(
             listOf(Triple(-1, 0, 0))
         }
 
-        for ((audioSource, channels, audioBitrate) in audioConfigs) {
-            val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                MediaRecorder(context)
-            } else {
-                @Suppress("DEPRECATION")
-                MediaRecorder()
-            }
-            try {
-                if (audioSource >= 0) {
-                    recorder.setAudioSource(audioSource)
-                }
-                recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE)
-                recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+        // Try user's preferred codec first; if HEVC fails on this lens/device, auto-fallback to universal H.264!
+        val primaryCodec = if (currentSettings.videoCodec == VideoCodecOption.HEVC_H265) {
+            MediaRecorder.VideoEncoder.HEVC
+        } else {
+            MediaRecorder.VideoEncoder.H264
+        }
+        val codecsToTry = if (primaryCodec == MediaRecorder.VideoEncoder.HEVC && !tryHdr10) {
+            listOf(MediaRecorder.VideoEncoder.HEVC, MediaRecorder.VideoEncoder.H264)
+        } else {
+            listOf(primaryCodec)
+        }
 
-                if (target.pfd != null) {
-                    recorder.setOutputFile(target.pfd.fileDescriptor)
-                } else if (target.legacyFile != null) {
-                    recorder.setOutputFile(target.legacyFile.absolutePath)
-                }
-
-                recorder.setVideoEncodingBitRate(safeBitrate)
-                recorder.setVideoFrameRate(videoFps)
-                recorder.setVideoSize(videoSize.width, videoSize.height)
-
-                val videoEncoder = if (currentSettings.videoCodec == VideoCodecOption.HEVC_H265) {
-                    MediaRecorder.VideoEncoder.HEVC
+        for (videoEncoder in codecsToTry) {
+            for ((audioSource, channels, audioBitrate) in audioConfigs) {
+                val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    MediaRecorder(context)
                 } else {
-                    MediaRecorder.VideoEncoder.H264
+                    @Suppress("DEPRECATION")
+                    MediaRecorder()
                 }
-                recorder.setVideoEncoder(videoEncoder)
+                try {
+                    if (audioSource >= 0) {
+                        recorder.setAudioSource(audioSource)
+                    }
+                    recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE)
+                    recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
 
-                if (tryHdr10 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    recorder.setVideoEncodingProfileLevel(
-                        MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10,
-                        MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel41
-                    )
-                }
+                    if (target.pfd != null) {
+                        recorder.setOutputFile(target.pfd.fileDescriptor)
+                    } else if (target.legacyFile != null) {
+                        recorder.setOutputFile(target.legacyFile.absolutePath)
+                    }
 
-                if (audioSource >= 0) {
-                    recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                    recorder.setAudioChannels(channels)
-                    recorder.setAudioEncodingBitRate(audioBitrate)
-                    recorder.setAudioSamplingRate(48_000)
+                    recorder.setVideoEncodingBitRate(safeBitrate)
+                    recorder.setVideoFrameRate(videoFps)
+                    recorder.setVideoSize(videoSize.width, videoSize.height)
+                    recorder.setVideoEncoder(videoEncoder)
+
+                    if (tryHdr10 && videoEncoder == MediaRecorder.VideoEncoder.HEVC &&
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                    ) {
+                        recorder.setVideoEncodingProfileLevel(
+                            MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10,
+                            MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel41
+                        )
+                    }
+
+                    if (audioSource >= 0) {
+                        recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                        recorder.setAudioChannels(channels)
+                        recorder.setAudioEncodingBitRate(audioBitrate)
+                        recorder.setAudioSamplingRate(48_000)
+                    }
+                    recorder.setOrientationHint(orientationHint)
+                    recorder.prepare()
+                    return recorder
+                } catch (_: Exception) {
+                    try { recorder.release() } catch (_: Exception) {}
                 }
-                recorder.setOrientationHint(orientationHint)
-                recorder.prepare()
-                return recorder
-            } catch (_: Exception) {
-                try { recorder.release() } catch (_: Exception) {}
             }
         }
         return null
@@ -2242,9 +2292,10 @@ class Camera2Controller(
         pendingVideoTarget = null
 
         var succeeded = false
+        var encodedEglFrames = 0
         if (wasEgl) {
-            // Detach EGL encoder surface BEFORE MediaRecorder.stop() — keeps viewfinder running zero-flash!
-            videoEncoderBridge?.stopEncoder()
+            // Flush & detach EGL encoder surface BEFORE MediaRecorder.stop() — keeps viewfinder running zero-flash!
+            encodedEglFrames = videoEncoderBridge?.stopEncoder() ?: 0
         } else {
             try { captureSession?.stopRepeating() } catch (_: Exception) {}
         }
@@ -2252,7 +2303,11 @@ class Camera2Controller(
         if (rec != null) {
             try {
                 rec.stop()
-                succeeded = if (wasTimeLapse) tlFrames >= 2 else durationMs >= 450L
+                succeeded = when {
+                    wasTimeLapse -> tlFrames >= 2
+                    wasEgl -> encodedEglFrames >= 2 && durationMs >= 400L
+                    else -> durationMs >= 450L
+                }
             } catch (_: RuntimeException) {
                 succeeded = false
             } finally {
@@ -2262,15 +2317,20 @@ class Camera2Controller(
         }
 
         if (target != null) {
-            MediaStoreSaver.finalizeVideoTarget(context, target, succeeded = succeeded)
+            val verifiedMs = MediaStoreSaver.finalizeVideoTarget(context, target, succeeded = succeeded)
             if (succeeded) {
                 val styleTag = if (wasEgl && currentSettings.photoFilter != PhotoStyleFilter.ORIGINAL) {
                     " · ${currentSettings.photoFilter.shortBadge}"
                 } else ""
+                val durTag = verifiedMs?.let { ms ->
+                    val s = (ms / 1000L).toInt()
+                    String.format(java.util.Locale.US, " · %d:%02d", s / 60, s % 60)
+                } ?: ""
+                val resTag = if (activeVideoSize.height >= 2160) "4K" else "${activeVideoSize.height}p"
                 val summary = if (wasTimeLapse) {
-                    "Time-Lapse Saved ($tlFrames frames · ${activeVideoSize.height}p$styleTag)"
+                    "Time-Lapse Saved · $tlFrames frames · $resTag$durTag$styleTag"
                 } else {
-                    "Video Saved (${activeVideoSize.height}p ${activeVideoFpsRange.second}fps$styleTag)"
+                    "Video Saved · $resTag ${activeVideoFpsRange.second}fps$durTag$styleTag"
                 }
                 postMain { listener.onMediaSaved(target.uri, isVideo = true, summary = summary) }
             } else {

@@ -127,7 +127,9 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
     private var activeVideoFps: Int = 30
     private var activeHdr10Video: Boolean = false
     private var liveAiScene: AiSceneType = AiSceneType.BALANCED
-    private var isFilterDrawerOpen: Boolean = true
+    private var isFilterDrawerOpen: Boolean = false
+    private var isSuperMacroAssistActive: Boolean = false
+    private val blockedAuxCameraIds = mutableSetOf<String>()
 
     // Studio Drawer state (Styles / Pro Tune / 3D LUTs)
     private var activeStudioTab: StudioTab = StudioTab.STYLES
@@ -384,7 +386,7 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         }
         if (controller == null) {
             val encoderBridge = object : VideoEncoderBridge {
-                override fun startEncoder(
+                override fun prepareEncoder(
                     recorderSurface: Surface,
                     videoWidth: Int,
                     videoHeight: Int,
@@ -393,7 +395,7 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
                     timeLapseIntervalMs: Long,
                     onTimeLapseFrameEncoded: ((Int) -> Unit)?
                 ): Boolean {
-                    return binding.glPreviewView.startVideoEncoder(
+                    return binding.glPreviewView.prepareVideoEncoder(
                         recorderSurface = recorderSurface,
                         videoWidth = videoWidth,
                         videoHeight = videoHeight,
@@ -404,12 +406,16 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
                     )
                 }
 
+                override fun beginEncoding() {
+                    binding.glPreviewView.beginVideoEncoding()
+                }
+
                 override fun setEncoderPaused(paused: Boolean) {
                     binding.glPreviewView.setVideoEncoderPaused(paused)
                 }
 
-                override fun stopEncoder() {
-                    binding.glPreviewView.stopVideoEncoder()
+                override fun stopEncoder(): Int {
+                    return binding.glPreviewView.stopVideoEncoder()
                 }
             }
             controller = Camera2Controller(
@@ -487,6 +493,11 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
             this,
             object : GestureDetector.SimpleOnGestureListener() {
                 override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                    if (isFilterDrawerOpen) {
+                        isFilterDrawerOpen = false
+                        syncFilterDrawerUi()
+                        syncTopBarUi()
+                    }
                     val lens = currentLens ?: return false
                     val ctrl = controller ?: return false
                     val vw = binding.overlayView.width
@@ -623,6 +634,7 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
             if (controller?.isRecording == true) return@setOnClickListener
             isFilterDrawerOpen = !isFilterDrawerOpen
             syncFilterDrawerUi()
+            syncTopBarUi()
         }
 
         binding.btnTimer.setOnClickListener {
@@ -642,19 +654,28 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
             if (controller?.isRecording == true) return@setOnClickListener
             if (settings.mode == CameraMode.VIDEO || settings.mode == CameraMode.TIMELAPSE) {
                 val lens = currentLens
-                val nextRes = when (settings.videoResolution) {
-                    VideoResolutionOption.UHD_4K -> VideoResolutionOption.FHD_1080P
-                    VideoResolutionOption.QHD_2K -> VideoResolutionOption.FHD_1080P
-                    VideoResolutionOption.FHD_1080P -> VideoResolutionOption.HD_720P
-                    VideoResolutionOption.HD_720P -> {
-                        if (lens?.supports4kVideo == true) VideoResolutionOption.UHD_4K
-                        else VideoResolutionOption.FHD_1080P
-                    }
+                val supportedCycle = mutableListOf(VideoResolutionOption.AUTO_MAX)
+                if (lens?.supports4kVideo == true && settings.mode != CameraMode.TIMELAPSE) {
+                    supportedCycle.add(VideoResolutionOption.UHD_4K)
                 }
+                if (lens?.supports2kVideo == true && settings.mode != CameraMode.TIMELAPSE) {
+                    supportedCycle.add(VideoResolutionOption.QHD_2K)
+                }
+                supportedCycle.add(VideoResolutionOption.FHD_1080P)
+                supportedCycle.add(VideoResolutionOption.HD_720P)
+                val curIdx = supportedCycle.indexOf(settings.videoResolution)
+                val nextRes = supportedCycle[(curIdx + 1) % supportedCycle.size]
                 settings = settings.copy(videoResolution = nextRes)
                 settingsStore.save(settings)
                 controller?.updateSettings(settings, requiresSessionRebuild = true)
                 syncTopBarUi()
+                val label = if (nextRes == VideoResolutionOption.AUTO_MAX) {
+                    val best = lens?.autoMaxVideoProfile
+                    "Video: Auto Max (${best?.size?.height ?: 1080}p ${best?.maxFps ?: 30}fps)"
+                } else {
+                    "Video: ${nextRes.label}"
+                }
+                showFeedback(label)
             } else {
                 val nextRatio = when (settings.aspectRatio) {
                     AspectRatioOption.RATIO_4_3 -> AspectRatioOption.RATIO_16_9
@@ -1138,7 +1159,16 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
             isLongExpRunning ||
             settings.mode == CameraMode.PRO ||
             videoDirectRaw
-        binding.filterDrawer.visibility = if (isFilterDrawerOpen && !hideForOtherPanels) View.VISIBLE else View.GONE
+        val shouldShow = isFilterDrawerOpen && !hideForOtherPanels
+        val drawer = binding.filterDrawer
+        if (shouldShow && drawer.visibility != View.VISIBLE) {
+            drawer.alpha = 0f
+            drawer.translationY = 18f
+            drawer.visibility = View.VISIBLE
+            drawer.animate().alpha(1f).translationY(0f).setDuration(180L).start()
+        } else if (!shouldShow && drawer.visibility == View.VISIBLE) {
+            drawer.visibility = View.GONE
+        }
 
         val showIntensity = settings.photoFilter != PhotoStyleFilter.ORIGINAL
         binding.filterIntensityRow.visibility = if (showIntensity) View.VISIBLE else View.GONE
@@ -1258,6 +1288,8 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
             showFeedback("Alternate camera not available")
             return
         }
+        isSuperMacroAssistActive = false
+        controller?.setSuperMacroAssist(false)
         isFrontActive = nextLens.isFrontFacing
         currentLens = nextLens
         settings = settings.copy(exposureCompensation = 0)
@@ -1268,6 +1300,12 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         openActiveLens(resetZoom = true)
     }
 
+    private data class LensPillTag(
+        val lensId: String,
+        val zoomValue: Float,
+        val isMacroAssist: Boolean = false
+    )
+
     private fun rebuildZoomPills() {
         val container = binding.zoomBarContainer
         container.removeAllViews()
@@ -1275,83 +1313,183 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         val active = currentLens ?: return
 
         if (isFrontActive) {
-            addZoomPill("1×", active.cameraId, 1.0f, isSelected = true)
+            addZoomPill("1×", LensPillTag(active.cameraId, 1.0f), isSelected = true)
             if (active.maxZoom >= 2.0f) {
-                addZoomPill("2×", active.cameraId, 2.0f, isSelected = false)
+                addZoomPill("2×", LensPillTag(active.cameraId, 2.0f), isSelected = false)
             }
             return
         }
 
         val mainLens = profile.primaryBackLens ?: active
-        val ultraWide = profile.backLenses.firstOrNull { it.role == LensRole.ULTRA_WIDE }
-        val macro = profile.backLenses.firstOrNull { it.role == LensRole.MACRO }
-
-        if (ultraWide != null) {
-            addZoomPill("0.6×", ultraWide.cameraId, 1.0f, isSelected = active.cameraId == ultraWide.cameraId)
-        } else if (mainLens.minZoom <= 0.7f) {
-            addZoomPill("0.6×", mainLens.cameraId, mainLens.minZoom, isSelected = false)
+        val ultraWide = profile.switchableBackLenses.firstOrNull {
+            it.role == LensRole.ULTRA_WIDE && !blockedAuxCameraIds.contains(it.cameraId)
+        }
+        val tele = profile.switchableBackLenses.firstOrNull {
+            it.role == LensRole.TELE && !blockedAuxCameraIds.contains(it.cameraId)
+        }
+        val physicalMacro = profile.switchableBackLenses.firstOrNull {
+            it.role == LensRole.MACRO && !blockedAuxCameraIds.contains(it.cameraId)
         }
 
-        addZoomPill("1×", mainLens.cameraId, 1.0f, isSelected = active.cameraId == mainLens.cameraId)
+        if (ultraWide != null) {
+            addZoomPill(
+                "0.6×",
+                LensPillTag(ultraWide.cameraId, 1.0f),
+                isSelected = active.cameraId == ultraWide.cameraId && !isSuperMacroAssistActive
+            )
+        } else if (mainLens.minZoom <= 0.7f) {
+            addZoomPill(
+                "0.6×",
+                LensPillTag(mainLens.cameraId, mainLens.minZoom),
+                isSelected = false
+            )
+        }
 
-        if (mainLens.maxZoom >= 2.0f) addZoomPill("2×", mainLens.cameraId, 2.0f, isSelected = false)
-        if (mainLens.maxZoom >= 3.0f) addZoomPill("3×", mainLens.cameraId, 3.0f, isSelected = false)
-        if (mainLens.maxZoom >= 5.0f) addZoomPill("5×", mainLens.cameraId, 5.0f, isSelected = false)
-        if (macro != null) addZoomPill("Macro", macro.cameraId, 1.0f, isSelected = active.cameraId == macro.cameraId)
+        addZoomPill(
+            "1×",
+            LensPillTag(mainLens.cameraId, 1.0f),
+            isSelected = active.cameraId == mainLens.cameraId && !isSuperMacroAssistActive
+        )
+
+        if (mainLens.maxZoom >= 2.0f) {
+            addZoomPill("2×", LensPillTag(mainLens.cameraId, 2.0f), isSelected = false)
+        }
+        if (tele != null) {
+            addZoomPill(
+                "3×",
+                LensPillTag(tele.cameraId, 1.0f),
+                isSelected = active.cameraId == tele.cameraId && !isSuperMacroAssistActive
+            )
+        } else if (mainLens.maxZoom >= 3.0f) {
+            // Redmi Note 14 108MP 3× lossless in-sensor zoom preset
+            addZoomPill("3×", LensPillTag(mainLens.cameraId, 3.0f), isSelected = false)
+        }
+
+        if (physicalMacro != null) {
+            addZoomPill(
+                "M",
+                LensPillTag(physicalMacro.cameraId, 1.0f),
+                isSelected = active.cameraId == physicalMacro.cameraId,
+                isMacroButton = true
+            )
+        } else {
+            // Always provide Super Macro close-focus 2× on Main 108MP when HyperOS hides/restricts 2MP aux ID
+            addZoomPill(
+                "M",
+                LensPillTag(mainLens.cameraId, 2.0f.coerceAtMost(mainLens.maxZoom), isMacroAssist = true),
+                isSelected = isSuperMacroAssistActive,
+                isMacroButton = true
+            )
+        }
     }
 
-    private fun addZoomPill(label: String, lensId: String, zoomValue: Float, isSelected: Boolean) {
+    private fun addZoomPill(
+        label: String,
+        pillTag: LensPillTag,
+        isSelected: Boolean,
+        isMacroButton: Boolean = false
+    ) {
+        val d = resources.displayMetrics.density
         val tv = TextView(this).apply {
-            text = label
+            text = if (isMacroButton) "" else label
             textSize = 11f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            setPadding(22, 9, 22, 9)
-            tag = Pair(lensId, zoomValue)
-            styleZoomPill(this, isSelected)
+            minWidth = (30 * d).roundToInt()
+            minHeight = (30 * d).roundToInt()
+            val padH = if (isMacroButton) (7 * d).roundToInt() else (9 * d).roundToInt()
+            setPadding(padH, (4 * d).roundToInt(), padH, (4 * d).roundToInt())
+            if (isMacroButton) {
+                val icon = ContextCompat.getDrawable(context, R.drawable.ic_macro)?.mutate()
+                val sz = (15 * d).roundToInt()
+                icon?.setBounds(0, 0, sz, sz)
+                setCompoundDrawablesRelative(icon, null, null, null)
+            }
+            tag = pillTag
+            styleLensPill(this, isSelected, isMacroButton)
             setOnClickListener {
-                if ((controller?.isRecording == true || isLongExpRunning) && lensId != currentLens?.cameraId) {
-                    showFeedback("Finish capture to switch physical lens")
+                binding.rootLayout.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                if ((controller?.isRecording == true || isLongExpRunning) && pillTag.lensId != currentLens?.cameraId) {
+                    showFeedback("Stop recording to switch physical lens")
                     return@setOnClickListener
                 }
                 val profile = cameraProfile ?: return@setOnClickListener
-                if (lensId != currentLens?.cameraId) {
+                isSuperMacroAssistActive = pillTag.isMacroAssist
+                controller?.setSuperMacroAssist(pillTag.isMacroAssist)
+
+                if (pillTag.lensId != currentLens?.cameraId) {
                     val target = (profile.backLenses + listOfNotNull(profile.frontLens))
-                        .firstOrNull { it.cameraId == lensId } ?: return@setOnClickListener
+                        .firstOrNull { it.cameraId == pillTag.lensId } ?: return@setOnClickListener
                     currentLens = target
                     isFrontActive = target.isFrontFacing
                     openActiveLens(resetZoom = true)
-                    if (zoomValue != 1.0f) {
-                        mainHandler.postDelayed({ controller?.setZoomRatio(zoomValue) }, 220L)
+                    if (pillTag.zoomValue != 1.0f) {
+                        mainHandler.postDelayed({ controller?.setZoomRatio(pillTag.zoomValue) }, 220L)
                     }
+                    showFeedback(
+                        when (target.role) {
+                            LensRole.ULTRA_WIDE -> "0.6× Ultra-Wide (${target.maxPhotoMegapixelsRounded}MP)"
+                            LensRole.MACRO -> "Dedicated Macro Lens (4cm Close-Up)"
+                            LensRole.TELE -> "3× Telephoto Lens"
+                            else -> "1× Main ${target.maxPhotoMegapixelsRounded}MP"
+                        }
+                    )
                 } else {
-                    controller?.setZoomRatio(zoomValue)
+                    controller?.setZoomRatio(pillTag.zoomValue)
+                    if (pillTag.isMacroAssist) {
+                        showFeedback("Super Macro (2× Close-Focus · Main 108MP)")
+                    }
                 }
-                highlightActiveZoom(zoomValue, lensId)
+                highlightActiveZoom(pillTag.zoomValue, pillTag.lensId, pillTag.isMacroAssist)
             }
         }
         val params = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { marginStart = 4; marginEnd = 4 }
+            (30 * d).roundToInt()
+        ).apply { marginStart = (2 * d).roundToInt(); marginEnd = (2 * d).roundToInt() }
         binding.zoomBarContainer.addView(tv, params)
     }
 
-    private fun highlightActiveZoom(zoomValue: Float, lensId: String? = currentLens?.cameraId) {
+    private fun highlightActiveZoom(
+        zoomValue: Float,
+        lensId: String? = currentLens?.cameraId,
+        macroAssist: Boolean = isSuperMacroAssistActive
+    ) {
         val container = binding.zoomBarContainer
         var matchedAny = false
         for (i in 0 until container.childCount) {
             val child = container.getChildAt(i) as? TextView ?: continue
-            val tagPair = child.tag as? Pair<*, *> ?: continue
-            val tagLensId = tagPair.first as? String ?: continue
-            val tagZoom = tagPair.second as? Float ?: continue
-            val isMatch = tagLensId == lensId && kotlin.math.abs(tagZoom - zoomValue) < 0.25f
+            val pillTag = child.tag as? LensPillTag ?: continue
+            val isMacroBtn = pillTag.isMacroAssist || child.text.isEmpty()
+            val isMatch = if (macroAssist) {
+                pillTag.isMacroAssist
+            } else {
+                !pillTag.isMacroAssist &&
+                    pillTag.lensId == lensId &&
+                    kotlin.math.abs(pillTag.zoomValue - zoomValue) < 0.25f
+            }
             if (isMatch) matchedAny = true
-            styleZoomPill(child, isMatch)
+            styleLensPill(child, isMatch, isMacroBtn)
         }
         if (!matchedAny) {
             binding.statusPill.text = String.format(Locale.US, "ZOOM  %.1f×", zoomValue)
         } else {
             updateStatusPillText()
+        }
+    }
+
+    private fun styleLensPill(tv: TextView, selected: Boolean, isMacroButton: Boolean) {
+        val activeColor = ContextCompat.getColor(this, R.color.amber_accent)
+        val idleColor = ContextCompat.getColor(this, R.color.text_primary)
+        if (selected) {
+            tv.setBackgroundResource(R.drawable.bg_lens_active_circle)
+            tv.setTextColor(activeColor)
+        } else {
+            tv.background = null
+            tv.setTextColor(idleColor)
+        }
+        if (isMacroButton) {
+            tv.compoundDrawablesRelative.firstOrNull()?.setTint(if (selected) activeColor else idleColor)
         }
     }
 
@@ -1611,24 +1749,42 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         dialog.setContentView(view)
 
         val lens = currentLens
+        val profile = cameraProfile
         val txtSummary = view.findViewById<TextView>(R.id.txtHardwareSummaryBadge)
+        val txtRearBreakdown = view.findViewById<TextView>(R.id.txtRearCamerasBreakdown)
+        val autoBest = lens?.autoMaxVideoProfile
+        val autoResLabel = autoBest?.let { if (it.size.height >= 2160) "4K" else "${it.size.height}p" } ?: "1080p"
+        val autoFpsVal = autoBest?.maxFps ?: 30
+
         txtSummary.text = if (lens != null) {
-            "${Build.MODEL} · ${lens.hardwareLevelName} · ${lens.maxPhotoMegapixelsRounded}MP Photo · ${lens.maxVideoSize.height}p Video"
+            "${Build.MODEL} · Max Photo ${lens.maxPhotoMegapixelsRounded}MP · Auto-Max Video ${autoResLabel} ${autoFpsVal}fps"
         } else {
             Build.MODEL
         }
+        txtRearBreakdown.text = if (profile != null) {
+            "Rear Array: ${profile.buildRearCameraSummaryLine()}\nTap 'View Full Camera2 Hardware Diagnostics' below for all 3 lens specs."
+        } else {
+            "Inspecting rear camera array..."
+        }
 
-        // Video Resolution
+        // Video Resolution (Auto Max + hardware-verified tiers)
+        val chipResAuto = view.findViewById<Chip>(R.id.chipResAuto)
         val chipRes4k = view.findViewById<Chip>(R.id.chipRes4k)
         val chipRes2k = view.findViewById<Chip>(R.id.chipRes2k)
         val chipRes1080 = view.findViewById<Chip>(R.id.chipRes1080)
         val chipRes720 = view.findViewById<Chip>(R.id.chipRes720)
+        chipResAuto.text = "Auto Max ($autoResLabel)"
         if (lens != null && !lens.supports4kVideo) {
-            chipRes4k.text = "4K (HAL Capped)"
-            chipRes4k.alpha = 0.55f
+            chipRes4k.text = "4K (Unsupported)"
+            chipRes4k.alpha = 0.5f
+        }
+        if (lens != null && !lens.supports2kVideo) {
+            chipRes2k.text = "2K (Unsupported)"
+            chipRes2k.alpha = 0.5f
         }
         val groupRes = view.findViewById<ChipGroup>(R.id.chipGroupVideoRes)
         when (settings.videoResolution) {
+            VideoResolutionOption.AUTO_MAX -> chipResAuto.isChecked = true
             VideoResolutionOption.UHD_4K -> chipRes4k.isChecked = true
             VideoResolutionOption.QHD_2K -> chipRes2k.isChecked = true
             VideoResolutionOption.FHD_1080P -> chipRes1080.isChecked = true
@@ -1636,13 +1792,19 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         }
 
         // FPS & Codec & Bitrate
+        val chipFpsAuto = view.findViewById<Chip>(R.id.chipFpsAuto)
         val chipFps30 = view.findViewById<Chip>(R.id.chipFps30)
         val chipFps60 = view.findViewById<Chip>(R.id.chipFps60)
+        chipFpsAuto.text = "Auto Max (${autoFpsVal}fps)"
         if (lens != null && !lens.supports60FpsVideo) {
-            chipFps60.text = "60fps (HAL Capped)"
-            chipFps60.alpha = 0.55f
+            chipFps60.text = "60fps (Unsupported)"
+            chipFps60.alpha = 0.5f
         }
-        if (settings.videoFps == VideoFpsOption.FPS_60) chipFps60.isChecked = true else chipFps30.isChecked = true
+        when (settings.videoFps) {
+            VideoFpsOption.FPS_AUTO -> chipFpsAuto.isChecked = true
+            VideoFpsOption.FPS_60 -> chipFps60.isChecked = true
+            VideoFpsOption.FPS_30 -> chipFps30.isChecked = true
+        }
 
         val chipHevc = view.findViewById<Chip>(R.id.chipCodecHevc)
         val chipAvc = view.findViewById<Chip>(R.id.chipCodecAvc)
@@ -1796,12 +1958,17 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
 
         dialog.setOnDismissListener {
             val newVideoRes = when (groupRes.checkedChipId) {
+                R.id.chipResAuto -> VideoResolutionOption.AUTO_MAX
                 R.id.chipRes4k -> VideoResolutionOption.UHD_4K
                 R.id.chipRes2k -> VideoResolutionOption.QHD_2K
                 R.id.chipRes720 -> VideoResolutionOption.HD_720P
                 else -> VideoResolutionOption.FHD_1080P
             }
-            val newFps = if (chipFps60.isChecked) VideoFpsOption.FPS_60 else VideoFpsOption.FPS_30
+            val newFps = when {
+                chipFpsAuto.isChecked -> VideoFpsOption.FPS_AUTO
+                chipFps60.isChecked -> VideoFpsOption.FPS_60
+                else -> VideoFpsOption.FPS_30
+            }
             val newCodec = if (chipHevc.isChecked) VideoCodecOption.HEVC_H265 else VideoCodecOption.AVC_H264
             val newBitrate = when {
                 chipB50.isChecked -> VideoBitrateOption.MBPS_50
@@ -1963,22 +2130,21 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         binding.btnFlash.setImageResource(flashIcon)
 
         if (settings.enableAiEngine) {
-            binding.btnAiToggle.text = "AI ON"
-            binding.btnAiToggle.setBackgroundResource(R.drawable.bg_pill_amber)
+            binding.btnAiToggle.text = "AI"
+            binding.btnAiToggle.setBackgroundResource(R.drawable.bg_lens_active_circle)
             binding.btnAiToggle.setTextColor(ContextCompat.getColor(this, R.color.amber_accent))
         } else {
-            binding.btnAiToggle.text = "AI OFF"
-            binding.btnAiToggle.setBackgroundResource(R.drawable.bg_pill_glass)
+            binding.btnAiToggle.text = "AI"
+            binding.btnAiToggle.setBackgroundResource(R.drawable.bg_circle_button)
             binding.btnAiToggle.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
         }
 
         val isFiltered = settings.photoFilter != PhotoStyleFilter.ORIGINAL ||
             !settings.proColorGrade.isNeutral ||
             resolvedActiveLut != null
-        binding.txtActiveFilterBadge.text = resolvedActiveLut?.title?.take(7) ?: settings.photoFilter.shortBadge
-        binding.btnFilterToggle.setBackgroundResource(if (isFiltered) R.drawable.bg_pill_amber else R.drawable.bg_pill_glass)
-        binding.txtActiveFilterBadge.setTextColor(
-            ContextCompat.getColor(this, if (isFiltered) R.color.amber_accent else R.color.text_primary)
+        val highlightStudio = isFilterDrawerOpen || isFiltered
+        binding.btnFilterToggle.setBackgroundResource(
+            if (highlightStudio) R.drawable.bg_lens_active_circle else R.drawable.bg_circle_button
         )
 
         if (settings.timerSeconds > 0) {
@@ -1991,9 +2157,12 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
         if (settings.mode == CameraMode.VIDEO || settings.mode == CameraMode.TIMELAPSE) {
             val resLabel = activeVideoSize?.let {
                 if (it.height >= 2160) "4K" else "${it.height}p"
-            } ?: settings.videoResolution.label
-            val suffix = if (settings.mode == CameraMode.TIMELAPSE) settings.timeLapseInterval.shortLabel else "${activeVideoFps}"
-            binding.btnRatioOrQuality.text = "$resLabel·$suffix"
+            } ?: currentLens?.autoMaxVideoProfile?.let {
+                if (it.size.height >= 2160) "4K" else "${it.size.height}p"
+            } ?: "1080p"
+            val autoPrefix = if (settings.videoResolution == VideoResolutionOption.AUTO_MAX && settings.mode == CameraMode.VIDEO) "AUTO · " else ""
+            val suffix = if (settings.mode == CameraMode.TIMELAPSE) settings.timeLapseInterval.shortLabel else "${activeVideoFps}fps"
+            binding.btnRatioOrQuality.text = "$autoPrefix$resLabel $suffix"
         } else {
             binding.btnRatioOrQuality.text = settings.aspectRatio.label
         }
@@ -2030,13 +2199,23 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
             CameraMode.LONG_EXP to binding.modeLongExp,
             CameraMode.PRO to binding.modePro
         )
+        var activeView: TextView? = null
         map.forEach { (mode, tv) ->
             if (mode == settings.mode) {
+                activeView = tv
+                tv.setBackgroundResource(R.drawable.bg_mode_active_pill)
                 tv.setTextColor(ContextCompat.getColor(this, R.color.amber_accent))
-                tv.textSize = 13f
-            } else {
-                tv.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
                 tv.textSize = 12f
+            } else {
+                tv.background = null
+                tv.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+                tv.textSize = 11.5f
+            }
+        }
+        activeView?.let { target ->
+            binding.modeStripScroll.post {
+                val scrollX = (target.left + target.width / 2) - (binding.modeStripScroll.width / 2)
+                binding.modeStripScroll.smoothScrollTo(scrollX.coerceAtLeast(0), 0)
             }
         }
     }
@@ -2062,8 +2241,8 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
                 binding.statusPill.setTextColor(Color.WHITE)
             } else {
                 binding.shutterInner.setBackgroundResource(R.drawable.bg_shutter_inner_video)
-                innerLp.width = (56 * density).roundToInt()
-                innerLp.height = (56 * density).roundToInt()
+                innerLp.width = (58 * density).roundToInt()
+                innerLp.height = (58 * density).roundToInt()
                 binding.btnPauseResume.visibility = View.GONE
                 binding.galleryContainer.visibility = View.VISIBLE
                 binding.btnFlipCamera.visibility = View.VISIBLE
@@ -2085,8 +2264,8 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
             binding.statusPill.setTextColor(Color.WHITE)
         } else {
             binding.shutterInner.setBackgroundResource(R.drawable.bg_shutter_inner_photo)
-            innerLp.width = (58 * density).roundToInt()
-            innerLp.height = (58 * density).roundToInt()
+            innerLp.width = (60 * density).roundToInt()
+            innerLp.height = (60 * density).roundToInt()
             binding.btnPauseResume.visibility = View.GONE
             binding.galleryContainer.visibility = View.VISIBLE
             binding.btnFlipCamera.visibility = View.VISIBLE
@@ -2100,6 +2279,13 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
     private fun updateStatusPillText() {
         if (controller?.isRecording == true || isLongExpRunning) return
         val lens = currentLens
+        val lensTag = when {
+            isSuperMacroAssistActive -> "MACRO · "
+            lens?.role == LensRole.ULTRA_WIDE -> "0.6× WIDE · "
+            lens?.role == LensRole.MACRO -> "MACRO · "
+            lens?.role == LensRole.TELE -> "3× TELE · "
+            else -> ""
+        }
         val styleTag = if (settings.photoFilter != PhotoStyleFilter.ORIGINAL) " · ${settings.photoFilter.shortBadge}" else ""
         val lutTag = resolvedActiveLut?.let { " · LUT" } ?: ""
         val smoothTag = if (settings.smoothnessLevel != SmoothnessLevel.OFF) " · ${settings.smoothnessLevel.shortBadge}" else ""
@@ -2110,26 +2296,53 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
                 val hdr = if (activeHdr10Video) " · HDR10" else ""
                 val gpuStyle = if (settings.enableCinemaGpuVideo && !activeHdr10Video) "$styleTag$lutTag" else ""
                 val stab = if (settings.enableStabilization && (lens?.supportsOis == true || lens?.supportsEis == true)) " · STAB" else ""
-                "$res ${activeVideoFps}fps · ${settings.videoCodec.shortLabel}$gpuStyle$hdr$stab$fcTag"
+                "${lensTag}$res ${activeVideoFps}fps · ${settings.videoCodec.shortLabel}$gpuStyle$hdr$stab$fcTag"
             }
             CameraMode.TIMELAPSE -> {
                 val res = activeVideoSize?.let { if (it.height >= 2160) "4K" else "${it.height}p" } ?: "1080p"
                 "TL ${settings.timeLapseInterval.shortLabel} · $res$styleTag$lutTag$fcTag"
             }
-            CameraMode.PORTRAIT -> String.format(Locale.US, "PORTRAIT f/%.1f%s%s%s", settings.portraitAperture, styleTag, lutTag, fcTag)
+            CameraMode.PORTRAIT -> {
+                val depthTag = if (cameraProfile?.hasHardwareDepthSensor == true) "DEPTH " else ""
+                String.format(Locale.US, "PORTRAIT %sf/%.1f%s%s%s", depthTag, settings.portraitAperture, styleTag, lutTag, fcTag)
+            }
             CameraMode.LONG_EXP -> "${settings.longExpStyle.shortBadge} · ${settings.longExpDuration.label}$styleTag$lutTag"
-            CameraMode.HDR_PLUS -> "HDR+ MERTENS$styleTag$smoothTag$lutTag"
-            CameraMode.NIGHT -> "NIGHT 4F$styleTag$smoothTag"
+            CameraMode.HDR_PLUS -> "${lensTag}HDR+ MERTENS$styleTag$smoothTag$lutTag"
+            CameraMode.NIGHT -> "${lensTag}NIGHT 4F$styleTag$smoothTag"
             CameraMode.PRO -> {
                 val aeb = if (settings.aebMode != AebMode.OFF) " · AEB ${settings.aebMode.shortBadge}" else ""
                 val raw = if (settings.enableRawDng && !settings.enableHiResPhoto && lens?.supportsRawDng == true) " · RAW" else ""
-                "PRO$styleTag$lutTag$aeb$raw$fcTag"
+                "${lensTag}PRO$styleTag$lutTag$aeb$raw$fcTag"
             }
             CameraMode.PHOTO -> {
                 val aiTag = if (settings.enableAiEngine) liveAiScene.badge else "PHOTO"
                 val mfTag = if (settings.enableAiEngine && settings.enableMultiFramePhoto && !settings.enableHiResPhoto) " · 3F" else ""
-                "$aiTag$styleTag$smoothTag$lutTag$mfTag$fcTag"
+                "$lensTag$aiTag$styleTag$smoothTag$lutTag$mfTag$fcTag"
             }
+        }
+    }
+
+    override fun onLensOpenFailedFallback(failedLens: CameraLensInfo) {
+        blockedAuxCameraIds.add(failedLens.cameraId)
+        val mainLens = cameraProfile?.primaryBackLens ?: return
+        currentLens = mainLens
+        isFrontActive = false
+        if (failedLens.role == LensRole.MACRO) {
+            isSuperMacroAssistActive = true
+            controller?.setSuperMacroAssist(true)
+            rebuildZoomPills()
+            openActiveLens(resetZoom = true)
+            mainHandler.postDelayed({
+                controller?.setZoomRatio(2.0f.coerceAtMost(mainLens.maxZoom))
+                highlightActiveZoom(2.0f.coerceAtMost(mainLens.maxZoom), mainLens.cameraId, macroAssist = true)
+            }, 260L)
+            showFeedback("Switched to Super Macro Assist (108MP Main Close-Focus)")
+        } else {
+            isSuperMacroAssistActive = false
+            controller?.setSuperMacroAssist(false)
+            rebuildZoomPills()
+            openActiveLens(resetZoom = true)
+            showFeedback("${failedLens.role.label} restricted by HyperOS HAL — using Main ${mainLens.maxPhotoMegapixelsRounded}MP")
         }
     }
 
@@ -2279,6 +2492,9 @@ class MainActivity : AppCompatActivity(), CameraControllerListener, SensorEventL
             if (thumb != null) {
                 mainHandler.post {
                     binding.imgGalleryThumb.setImageBitmap(thumb)
+                    binding.galleryContainer.scaleX = 0.82f
+                    binding.galleryContainer.scaleY = 0.82f
+                    binding.galleryContainer.animate().scaleX(1f).scaleY(1f).setDuration(220L).start()
                 }
             }
         }

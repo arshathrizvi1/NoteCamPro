@@ -23,27 +23,49 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:letterSpacing="0.02"
             android:text="@string/settings_title"
             android:textColor="@color/text_primary"
-            android:textSize="20sp"
+            android:textSize="21sp"
             android:textStyle="bold" />
 
-        <TextView
-            android:id="@+id/txtHardwareSummaryBadge"
+        <!-- Sleek Triple-Camera & Auto-Max Hardware Summary Card -->
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:textColor="@color/amber_accent"
-            android:textSize="12sp" />
+            android:layout_marginTop="10dp"
+            android:background="@drawable/bg_card_hardware"
+            android:orientation="vertical"
+            android:paddingHorizontal="14dp"
+            android:paddingVertical="11dp">
+
+            <TextView
+                android:id="@+id/txtHardwareSummaryBadge"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:textColor="@color/amber_accent"
+                android:textSize="12.5sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/txtRearCamerasBreakdown"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:lineSpacingExtra="2dp"
+                android:textColor="@color/text_secondary"
+                android:textSize="11.5sp" />
+        </LinearLayout>
 
         <!-- VIDEO QUALITY SECTION -->
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="18dp"
-            android:text="VIDEO QUALITY &amp; HDR"
+            android:letterSpacing="0.08"
+            android:text="VIDEO QUALITY &amp; AUTO-MAX DETECTION"
             android:textColor="@color/text_secondary"
-            android:textSize="11sp"
+            android:textSize="10.5sp"
             android:textStyle="bold" />
 
         <TextView
@@ -61,6 +83,13 @@
             android:layout_marginTop="6dp"
             app:selectionRequired="true"
             app:singleSelection="true">
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipResAuto"
+                style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Auto Max" />
 
             <com.google.android.material.chip.Chip
                 android:id="@+id/chipRes4k"
@@ -99,60 +128,58 @@
             android:textColor="@color/text_primary"
             android:textSize="14sp" />
 
-        <LinearLayout
+        <com.google.android.material.chip.ChipGroup
+            android:id="@+id/chipGroupFps"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:orientation="horizontal">
+            app:selectionRequired="true"
+            app:singleSelection="true">
 
-            <com.google.android.material.chip.ChipGroup
-                android:id="@+id/chipGroupFps"
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipFpsAuto"
+                style="@style/Widget.Material3.Chip.Filter"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                app:selectionRequired="true"
-                app:singleSelection="true">
+                android:text="Auto Max FPS" />
 
-                <com.google.android.material.chip.Chip
-                    android:id="@+id/chipFps30"
-                    style="@style/Widget.Material3.Chip.Filter"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="30fps" />
-
-                <com.google.android.material.chip.Chip
-                    android:id="@+id/chipFps60"
-                    style="@style/Widget.Material3.Chip.Filter"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="60fps" />
-            </com.google.android.material.chip.ChipGroup>
-
-            <Space
-                android:layout_width="12dp"
-                android:layout_height="1dp" />
-
-            <com.google.android.material.chip.ChipGroup
-                android:id="@+id/chipGroupCodec"
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipFps30"
+                style="@style/Widget.Material3.Chip.Filter"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                app:selectionRequired="true"
-                app:singleSelection="true">
+                android:text="30fps" />
 
-                <com.google.android.material.chip.Chip
-                    android:id="@+id/chipCodecHevc"
-                    style="@style/Widget.Material3.Chip.Filter"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="HEVC" />
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipFps60"
+                style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="60fps" />
+        </com.google.android.material.chip.ChipGroup>
 
-                <com.google.android.material.chip.Chip
-                    android:id="@+id/chipCodecAvc"
-                    style="@style/Widget.Material3.Chip.Filter"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="H.264" />
-            </com.google.android.material.chip.ChipGroup>
-        </LinearLayout>
+        <com.google.android.material.chip.ChipGroup
+            android:id="@+id/chipGroupCodec"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            app:selectionRequired="true"
+            app:singleSelection="true">
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipCodecAvc"
+                style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="H.264 (Universal)" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipCodecHevc"
+                style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="HEVC (H.265)" />
+        </com.google.android.material.chip.ChipGroup>
 
         <TextView
             android:layout_width="wrap_content"

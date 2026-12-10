@@ -15,6 +15,12 @@ data class PhotoSizeSelection(
     val requiresMaxResPixelMode: Boolean
 )
 
+data class VerifiedVideoProfile(
+    val size: Dims,
+    val maxFps: Int,
+    val supportsHevc: Boolean = true
+)
+
 /**
  * Pure, hardware-agnostic resolution & FPS selection rules tuned for low-latency
  * viewfinder preview and maximum capture quality (including API 31+ 108MP Ultra-HiRes)
@@ -128,7 +134,7 @@ object ResolutionSelector {
     }
 
     /**
-     * Resolves the best supported video size at or below [requested].
+     * Resolves the best supported video size at or below [requested] (or true hardware max when AUTO_MAX).
      * Guarantees zero crashes when a user selects 4K on a 1080p-capped Redmi Note 14 chipset.
      */
     fun chooseVideoSize(
@@ -136,30 +142,102 @@ object ResolutionSelector {
         requested: VideoResolutionOption
     ): Pair<Dims, Boolean> {
         if (supportedVideoSizes.isEmpty()) {
-            return Pair(Dims(1920, 1080), requested == VideoResolutionOption.FHD_1080P)
+            val fallback = Dims(1920, 1080)
+            return Pair(fallback, requested == VideoResolutionOption.FHD_1080P || requested == VideoResolutionOption.AUTO_MAX)
         }
 
-        // Exact match first
-        val exact = supportedVideoSizes.firstOrNull {
-            it.width == requested.width && it.height == requested.height
-        }
-        if (exact != null) return Pair(exact, true)
+        val effectiveMaxW = if (requested == VideoResolutionOption.AUTO_MAX) 3840 else requested.width
 
-        // Otherwise pick highest 16:9 size whose width <= requested.width
+        if (requested != VideoResolutionOption.AUTO_MAX) {
+            // Exact match first
+            val exact = supportedVideoSizes.firstOrNull {
+                it.width == requested.width && it.height == requested.height
+            }
+            if (exact != null) return Pair(exact, true)
+        } else {
+            // AUTO_MAX prefers standard broadcast 16:9 tiers first (4K -> 2K -> 1080p -> 720p)
+            val standardTiers = listOf(
+                Dims(3840, 2160),
+                Dims(2560, 1440),
+                Dims(1920, 1080),
+                Dims(1280, 720)
+            )
+            for (tier in standardTiers) {
+                if (supportedVideoSizes.any { it.width == tier.width && it.height == tier.height }) {
+                    return Pair(tier, true)
+                }
+            }
+        }
+
+        // Otherwise pick highest 16:9 size whose width <= effectiveMaxW
         val sixteenByNine = supportedVideoSizes.filter {
-            abs(it.aspectRatio - (16.0 / 9.0)) <= 0.08 && it.width <= requested.width
+            abs(it.aspectRatio - (16.0 / 9.0)) <= 0.08 && it.width <= effectiveMaxW
         }
         if (sixteenByNine.isNotEmpty()) {
             val best = sixteenByNine.maxBy { it.area }
-            return Pair(best, best.width >= requested.width)
+            return Pair(best, requested == VideoResolutionOption.AUTO_MAX || best.width >= requested.width)
         }
 
-        // Fallback to best 16:9 <= 1920x1080 or largest supported
+        // Fallback to best size <= 1920x1080 or largest supported
         val fhdFallback = supportedVideoSizes
             .filter { it.width <= 1920 && it.height <= 1080 }
             .maxByOrNull { it.area }
             ?: supportedVideoSizes.maxBy { it.area }
-        return Pair(fhdFallback, false)
+        return Pair(fhdFallback, requested == VideoResolutionOption.AUTO_MAX)
+    }
+
+    /**
+     * Hardware-verified video resolution & FPS resolver combining Camera2 HAL sizes + MediaCodec
+     * encoder VideoCapabilities + CamcorderProfile checks.
+     * Returns Triple(chosenSize, targetFps, exactMatch).
+     */
+    fun chooseVerifiedVideoConfig(
+        verifiedProfiles: List<VerifiedVideoProfile>,
+        fallbackVideoSizes: List<Dims>,
+        availableFpsRanges: List<Pair<Int, Int>>,
+        requestedResolution: VideoResolutionOption,
+        requestedFps: VideoFpsOption
+    ): Triple<Dims, Int, Boolean> {
+        if (verifiedProfiles.isEmpty()) {
+            val (size, exact) = chooseVideoSize(fallbackVideoSizes, requestedResolution)
+            val desiredFps = if (requestedFps == VideoFpsOption.FPS_AUTO) {
+                if (availableFpsRanges.any { it.second >= 60 } && size.height <= 1080) 60 else 30
+            } else {
+                requestedFps.fps
+            }
+            val fpsRange = chooseVideoFpsRange(availableFpsRanges, desiredFps)
+            return Triple(size, fpsRange.second, exact)
+        }
+
+        val sorted = verifiedProfiles.sortedByDescending { it.size.area }
+        val chosenProfile: VerifiedVideoProfile
+        val exactMatch: Boolean
+
+        if (requestedResolution == VideoResolutionOption.AUTO_MAX) {
+            chosenProfile = sorted.first()
+            exactMatch = true
+        } else {
+            val exact = sorted.firstOrNull {
+                it.size.width == requestedResolution.width && it.size.height == requestedResolution.height
+            }
+            if (exact != null) {
+                chosenProfile = exact
+                exactMatch = true
+            } else {
+                val atOrBelow = sorted.firstOrNull { it.size.width <= requestedResolution.width }
+                chosenProfile = atOrBelow ?: sorted.last()
+                exactMatch = false
+            }
+        }
+
+        val desiredFps = when (requestedFps) {
+            VideoFpsOption.FPS_AUTO -> chosenProfile.maxFps.coerceIn(24, 60)
+            VideoFpsOption.FPS_60 -> minOf(60, chosenProfile.maxFps).coerceAtLeast(24)
+            VideoFpsOption.FPS_30 -> minOf(30, chosenProfile.maxFps).coerceAtLeast(24)
+        }
+        val fpsRange = chooseVideoFpsRange(availableFpsRanges, desiredFps)
+        val finalFps = minOf(fpsRange.second, chosenProfile.maxFps).coerceAtLeast(24)
+        return Triple(chosenProfile.size, finalFps, exactMatch)
     }
 
     /**

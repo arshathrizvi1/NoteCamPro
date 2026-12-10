@@ -99,11 +99,13 @@ class CameraGlPreviewView @JvmOverloads constructor(
     @Volatile private var viewportHeight: Int = 1440
 
     // Dual-surface EGL video & time-lapse encoder state
+    private val timestampNormalizer = com.notecam.pro.camera.VideoTimestampNormalizer()
     @Volatile private var encoderActive: Boolean = false
     @Volatile private var encoderPaused: Boolean = false
     @Volatile private var encoderWidth: Int = 1920
     @Volatile private var encoderHeight: Int = 1080
     @Volatile private var encoderFlipHorizontal: Boolean = false
+    @Volatile private var encodedFrameCount: Int = 0
     @Volatile private var timeLapseIntervalMs: Long = 0L
     @Volatile private var lastTimeLapseEncodeMs: Long = 0L
     @Volatile private var timeLapseFrameCount: Int = 0
@@ -275,7 +277,12 @@ class CameraGlPreviewView @JvmOverloads constructor(
         return result.get() ?: cameraInputSurface
     }
 
-    fun startVideoEncoder(
+    /**
+     * Step 1 of EGL Cinema Video start: creates the hardware EGL encoder window surface
+     * BEFORE `MediaRecorder.start()`, while keeping `encoderActive = false` so ZERO frames
+     * leak into the BufferQueue before audio & muxer start!
+     */
+    fun prepareVideoEncoder(
         recorderSurface: Surface,
         videoWidth: Int,
         videoHeight: Int,
@@ -300,9 +307,11 @@ class CameraGlPreviewView @JvmOverloads constructor(
                     this.timeLapseIntervalMs = timeLapseIntervalMs.coerceAtLeast(0L)
                     this.lastTimeLapseEncodeMs = 0L
                     this.timeLapseFrameCount = 0
+                    this.encodedFrameCount = 0
                     this.timeLapseFrameCallback = onTimeLapseFrameEncoded
+                    timestampNormalizer.reset()
                     encoderPaused = false
-                    encoderActive = true
+                    encoderActive = false
                     ok.set(true)
                 }
             } catch (_: Exception) {
@@ -313,38 +322,66 @@ class CameraGlPreviewView @JvmOverloads constructor(
             }
         }
         try {
-            latch.await(800, TimeUnit.MILLISECONDS)
+            latch.await(900, TimeUnit.MILLISECONDS)
         } catch (_: InterruptedException) {
         }
         return ok.get()
     }
 
-    fun setVideoEncoderPaused(paused: Boolean) {
-        encoderPaused = paused
+    /**
+     * Step 2 of EGL Cinema Video start: call immediately AFTER `MediaRecorder.start()` succeeds
+     * so frame #0 anchors at the exact CLOCK_MONOTONIC moment audio recording begins!
+     */
+    fun beginVideoEncoding() {
+        val handler = glHandler ?: return
+        handler.post {
+            if (encoderEglSurface !== EGL14.EGL_NO_SURFACE) {
+                timestampNormalizer.reset()
+                encodedFrameCount = 0
+                lastTimeLapseEncodeMs = 0L
+                timeLapseFrameCount = 0
+                encoderPaused = false
+                encoderActive = true
+            }
+        }
     }
 
-    fun stopVideoEncoder() {
+    fun setVideoEncoderPaused(paused: Boolean) {
+        val wasPaused = encoderPaused
+        encoderPaused = paused
+        if (wasPaused && !paused) {
+            glHandler?.post {
+                timestampNormalizer.onResumedFromPause()
+            }
+        }
+    }
+
+    fun stopVideoEncoder(): Int {
         encoderActive = false
         encoderPaused = false
         timeLapseIntervalMs = 0L
         timeLapseFrameCallback = null
-        val handler = glHandler ?: return
+        val handler = glHandler ?: return encodedFrameCount
         if (Thread.currentThread() === glThread) {
+            val count = encodedFrameCount
             destroyEncoderSurfaceOnGlThread()
-            return
+            return count
         }
         val latch = CountDownLatch(1)
+        val countRef = java.util.concurrent.atomic.AtomicInteger(0)
         handler.post {
             try {
+                countRef.set(encodedFrameCount)
                 destroyEncoderSurfaceOnGlThread()
             } finally {
                 latch.countDown()
             }
         }
         try {
-            latch.await(800, TimeUnit.MILLISECONDS)
+            latch.await(900, TimeUnit.MILLISECONDS)
         } catch (_: InterruptedException) {
         }
+        return countRef.get()
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -596,7 +633,7 @@ class CameraGlPreviewView @JvmOverloads constructor(
                 if (lastTimeLapseEncodeMs == 0L || (nowMs - lastTimeLapseEncodeMs) >= tlInterval) {
                     lastTimeLapseEncodeMs = nowMs
                     shouldEncodeNow = true
-                    encodePtsNs = timeLapseFrameCount.toLong() * 33_333_333L // Exact 30fps output playback!
+                    encodePtsNs = timestampNormalizer.nextTimeLapsePtsNs(targetOutputFps = 30)
                     timeLapseFrameCount++
                     val countNow = timeLapseFrameCount
                     val cb = timeLapseFrameCallback
@@ -609,7 +646,9 @@ class CameraGlPreviewView @JvmOverloads constructor(
                 }
             } else {
                 shouldEncodeNow = true
-                encodePtsNs = frameTimestampNs
+                // CRITICAL FIX: Always normalize Camera2 SurfaceTexture timestamp onto CLOCK_MONOTONIC
+                // (System.nanoTime) to match MediaRecorder AudioSource & prevent 30-hour corrupt MP4s!
+                encodePtsNs = timestampNormalizer.nextNormalVideoPtsNs(frameTimestampNs)
             }
 
             if (shouldEncodeNow && core.makeCurrent(encoderEglSurface)) {
@@ -628,10 +667,10 @@ class CameraGlPreviewView @JvmOverloads constructor(
                     flipX = encoderFlipHorizontal,
                     allowProOverlays = false
                 )
-                if (encodePtsNs > 0L || tlInterval > 0L) {
-                    core.setPresentationTime(encoderEglSurface, encodePtsNs)
+                core.setPresentationTime(encoderEglSurface, encodePtsNs)
+                if (core.swapBuffers(encoderEglSurface)) {
+                    encodedFrameCount++
                 }
-                core.swapBuffers(encoderEglSurface)
                 core.makeCurrent(displayEglSurface)
             }
         }
@@ -727,6 +766,9 @@ class CameraGlPreviewView @JvmOverloads constructor(
         encoderPaused = false
         val core = eglCore
         if (core != null && encoderEglSurface !== EGL14.EGL_NO_SURFACE) {
+            if (core.makeCurrent(encoderEglSurface)) {
+                try { GLES20.glFinish() } catch (_: Exception) {}
+            }
             if (displayEglSurface !== EGL14.EGL_NO_SURFACE) {
                 core.makeCurrent(displayEglSurface)
             } else {

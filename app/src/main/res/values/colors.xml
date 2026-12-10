@@ -1,15 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="oled_black">#000000</color>
-    <color name="surface_dark">#111216</color>
-    <color name="surface_card">#1A1C22</color>
-    <color name="surface_glass">#99101216</color>
-    <color name="surface_glass_light">#33FFFFFF</color>
-    <color name="amber_accent">#FFC107</color>
-    <color name="amber_glow">#33FFC107</color>
+    <color name="surface_dark">#0E1015</color>
+    <color name="surface_card">#171A22</color>
+    <color name="surface_glass">#A612141B</color>
+    <color name="surface_glass_light">#28FFFFFF</color>
+    <color name="amber_accent">#F5C451</color>
+    <color name="amber_glow">#2CF5C451</color>
     <color name="record_red">#FF3B30</color>
-    <color name="emerald_level">#00E676</color>
-    <color name="text_primary">#F8F9FA</color>
-    <color name="text_secondary">#A6ADB8</color>
-    <color name="divider_subtle">#28FFFFFF</color>
+    <color name="emerald_level">#30D158</color>
+    <color name="text_primary">#F8F9FB</color>
+    <color name="text_secondary">#9AA3B2</color>
+    <color name="divider_subtle">#22FFFFFF</color>
 </resources>

@@ -6,7 +6,7 @@
     android:layout_height="match_parent"
     android:background="@color/oled_black">
 
-    <!-- Full-width iPhone-style Viewfinder Stage (supports full 4:3, true 1:1 square, and immersive 16:9) -->
+    <!-- Full-Bleed Edge-to-Edge AMOLED Viewfinder Stage -->
     <androidx.constraintlayout.widget.ConstraintLayout
         android:id="@+id/viewfinderStage"
         android:layout_width="0dp"
@@ -14,7 +14,7 @@
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/topBar">
+        app:layout_constraintTop_toTopOf="parent">
 
         <com.notecam.pro.ui.CameraGlPreviewView
             android:id="@+id/glPreviewView"
@@ -26,7 +26,7 @@
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toTopOf="parent"
-            app:layout_constraintVertical_bias="0.16" />
+            app:layout_constraintVertical_bias="0.28" />
 
         <com.notecam.pro.ui.CameraOverlayView
             android:id="@+id/overlayView"
@@ -38,29 +38,38 @@
             app:layout_constraintTop_toTopOf="@id/glPreviewView" />
     </androidx.constraintlayout.widget.ConstraintLayout>
 
-    <!-- Top Floating Utility Bar -->
+    <!-- Subtle Top Vignette Scrim (keeps icons razor-sharp over bright skies) -->
+    <View
+        android:id="@+id/topScrim"
+        android:layout_width="0dp"
+        android:layout_height="112dp"
+        android:background="@drawable/bg_top_gradient"
+        android:elevation="4dp"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent" />
+
+    <!-- Minimalist Flagship Top Header (Leica / iPhone 16 Pro Cleanliness) -->
     <LinearLayout
         android:id="@+id/topBar"
         android:layout_width="0dp"
-        android:layout_height="52dp"
-        android:layout_marginHorizontal="10dp"
-        android:layout_marginTop="6dp"
-        android:background="@drawable/bg_pill_glass"
+        android:layout_height="48dp"
+        android:layout_marginHorizontal="14dp"
+        android:layout_marginTop="4dp"
         android:elevation="10dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="8dp"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent">
 
         <ImageButton
             android:id="@+id/btnFlash"
-            android:layout_width="38dp"
-            android:layout_height="38dp"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="Flash Mode"
-            android:padding="7dp"
+            android:padding="9dp"
             android:src="@drawable/ic_flash_auto" />
 
         <Space
@@ -69,83 +78,20 @@
             android:layout_weight="1" />
 
         <TextView
-            android:id="@+id/btnAiToggle"
+            android:id="@+id/btnHiResTogglePill"
             android:layout_width="wrap_content"
-            android:layout_height="30dp"
-            android:background="@drawable/bg_pill_amber"
+            android:layout_height="28dp"
+            android:background="@drawable/bg_pill_glass"
+            android:clickable="true"
+            android:focusable="true"
             android:gravity="center"
-            android:paddingHorizontal="10dp"
-            android:text="AI ON"
-            android:textColor="@color/amber_accent"
+            android:letterSpacing="0.06"
+            android:paddingHorizontal="11dp"
+            android:text="108MP"
+            android:textColor="@color/text_secondary"
             android:textSize="11sp"
-            android:textStyle="bold" />
-
-        <Space
-            android:layout_width="0dp"
-            android:layout_height="1dp"
-            android:layout_weight="1" />
-
-        <LinearLayout
-            android:id="@+id/btnFilterToggle"
-            android:layout_width="wrap_content"
-            android:layout_height="32dp"
-            android:background="@drawable/bg_pill_amber"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingHorizontal="9dp">
-
-            <ImageView
-                android:layout_width="18dp"
-                android:layout_height="18dp"
-                android:contentDescription="Photographic Styles"
-                android:src="@drawable/ic_filter_styles" />
-
-            <TextView
-                android:id="@+id/txtActiveFilterBadge"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="5dp"
-                android:text="VIVID"
-                android:textColor="@color/amber_accent"
-                android:textSize="11sp"
-                android:textStyle="bold" />
-        </LinearLayout>
-
-        <Space
-            android:layout_width="0dp"
-            android:layout_height="1dp"
-            android:layout_weight="1" />
-
-        <LinearLayout
-            android:id="@+id/btnTimer"
-            android:layout_width="wrap_content"
-            android:layout_height="38dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center"
-            android:orientation="horizontal"
-            android:paddingHorizontal="4dp">
-
-            <ImageView
-                android:id="@+id/iconTimer"
-                android:layout_width="19dp"
-                android:layout_height="19dp"
-                android:contentDescription="Timer"
-                android:src="@drawable/ic_timer" />
-
-            <TextView
-                android:id="@+id/txtTimerValue"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="2dp"
-                android:textColor="@color/amber_accent"
-                android:textSize="10sp"
-                android:textStyle="bold"
-                android:visibility="gone" />
-        </LinearLayout>
+            android:textStyle="bold"
+            android:visibility="gone" />
 
         <Space
             android:layout_width="0dp"
@@ -155,10 +101,13 @@
         <TextView
             android:id="@+id/btnRatioOrQuality"
             android:layout_width="wrap_content"
-            android:layout_height="30dp"
+            android:layout_height="28dp"
             android:background="@drawable/bg_pill_glass"
+            android:clickable="true"
+            android:focusable="true"
             android:gravity="center"
-            android:paddingHorizontal="9dp"
+            android:letterSpacing="0.05"
+            android:paddingHorizontal="12dp"
             android:text="4:3"
             android:textColor="@color/text_primary"
             android:textSize="11sp"
@@ -169,22 +118,56 @@
             android:layout_height="1dp"
             android:layout_weight="1" />
 
+        <LinearLayout
+            android:id="@+id/btnTimer"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:paddingHorizontal="6dp">
+
+            <ImageView
+                android:id="@+id/iconTimer"
+                android:layout_width="20dp"
+                android:layout_height="20dp"
+                android:contentDescription="Timer"
+                android:src="@drawable/ic_timer" />
+
+            <TextView
+                android:id="@+id/txtTimerValue"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="3dp"
+                android:textColor="@color/amber_accent"
+                android:textSize="10.5sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+        </LinearLayout>
+
+        <Space
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1" />
+
         <ImageButton
             android:id="@+id/btnSettings"
-            android:layout_width="38dp"
-            android:layout_height="38dp"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="Settings"
-            android:padding="7dp"
+            android:padding="9dp"
             android:src="@drawable/ic_settings" />
     </LinearLayout>
 
-    <!-- Top-center Live Status + 1-Tap Ultra-HD MP Toggle + Optional EV Reset Pill -->
+    <!-- Single Ultra-Clean Floating Telemetry / Recording Status Capsule -->
     <LinearLayout
         android:id="@+id/statusRow"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
+        android:layout_marginTop="4dp"
         android:elevation="9dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
@@ -197,28 +180,13 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:background="@drawable/bg_pill_glass"
-            android:paddingHorizontal="11dp"
-            android:paddingVertical="5dp"
-            android:text="AI · VIVID · SILKY"
+            android:letterSpacing="0.06"
+            android:paddingHorizontal="12dp"
+            android:paddingVertical="4dp"
+            android:text="VIVID · SILKY"
             android:textColor="@color/text_primary"
-            android:textSize="11sp"
+            android:textSize="10.5sp"
             android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/btnHiResTogglePill"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
-            android:background="@drawable/bg_pill_glass"
-            android:clickable="true"
-            android:focusable="true"
-            android:paddingHorizontal="9dp"
-            android:paddingVertical="5dp"
-            android:text="108MP"
-            android:textColor="@color/text_secondary"
-            android:textSize="11sp"
-            android:textStyle="bold"
-            android:visibility="gone" />
 
         <TextView
             android:id="@+id/btnEvResetPill"
@@ -226,26 +194,26 @@
             android:layout_height="wrap_content"
             android:layout_marginStart="6dp"
             android:background="@drawable/bg_pill_amber"
-            android:paddingHorizontal="9dp"
-            android:paddingVertical="5dp"
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="4dp"
             android:text="EV +0.0 ✕"
             android:textColor="@color/amber_accent"
-            android:textSize="11sp"
+            android:textSize="10.5sp"
             android:textStyle="bold"
             android:visibility="gone" />
     </LinearLayout>
 
-    <!-- Live Pro Sensor Telemetry -->
+    <!-- Live Pro Sensor Telemetry (only shown in PRO / Histogram mode) -->
     <TextView
         android:id="@+id/telemetryText"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginStart="12dp"
-        android:layout_marginTop="10dp"
+        android:layout_marginStart="14dp"
+        android:layout_marginTop="8dp"
         android:background="@drawable/bg_pill_glass"
         android:elevation="9dp"
         android:fontFamily="monospace"
-        android:paddingHorizontal="8dp"
+        android:paddingHorizontal="9dp"
         android:paddingVertical="4dp"
         android:textColor="@color/text_secondary"
         android:textSize="10sp"
@@ -253,19 +221,19 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toBottomOf="@id/statusRow" />
 
-    <!-- Center Countdown Text -->
+    <!-- Center Timer Countdown -->
     <TextView
         android:id="@+id/countdownText"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:elevation="12dp"
         android:shadowColor="#CC000000"
-        android:shadowRadius="16"
+        android:shadowRadius="18"
         android:textColor="@color/amber_accent"
-        android:textSize="84sp"
+        android:textSize="88sp"
         android:textStyle="bold"
         android:visibility="gone"
-        app:layout_constraintBottom_toTopOf="@id/bottomPanel"
+        app:layout_constraintBottom_toTopOf="@id/lensActionRow"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toBottomOf="@id/topBar" />
@@ -283,7 +251,7 @@
         android:paddingHorizontal="14dp"
         android:paddingVertical="6dp"
         android:visibility="gone"
-        app:layout_constraintBottom_toTopOf="@id/zoomBarContainer"
+        app:layout_constraintBottom_toTopOf="@id/lensActionRow"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent">
 
@@ -297,13 +265,13 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginStart="8dp"
-            android:text="AI Enhancing..."
+            android:text="Photonic AI..."
             android:textColor="@color/amber_accent"
-            android:textSize="12sp"
+            android:textSize="11.5sp"
             android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- Feedback Toast Pill -->
+    <!-- Sleek Feedback Toast Capsule -->
     <TextView
         android:id="@+id/feedbackBanner"
         android:layout_width="wrap_content"
@@ -311,61 +279,126 @@
         android:layout_marginBottom="10dp"
         android:background="@drawable/bg_pill_glass"
         android:elevation="10dp"
-        android:paddingHorizontal="14dp"
+        android:paddingHorizontal="15dp"
         android:paddingVertical="6dp"
         android:textColor="@color/text_primary"
-        android:textSize="12sp"
+        android:textSize="11.5sp"
         android:visibility="gone"
-        app:layout_constraintBottom_toTopOf="@id/zoomBarContainer"
+        app:layout_constraintBottom_toTopOf="@id/lensActionRow"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent" />
 
-    <!-- Zoom / Lens Pills Floating Cleanly Above Bottom Controls -->
-    <LinearLayout
-        android:id="@+id/zoomBarContainer"
-        android:layout_width="wrap_content"
-        android:layout_height="34dp"
-        android:layout_marginBottom="8dp"
-        android:background="@drawable/bg_pill_glass"
-        android:elevation="10dp"
-        android:gravity="center"
-        android:orientation="horizontal"
-        android:paddingHorizontal="6dp"
+    <!-- Symmetrical Floating Row: AI Toggle (Left) · Triple-Camera Lens Bar (Center) · Studio Styles/LUTs Button (Right) -->
+    <androidx.constraintlayout.widget.ConstraintLayout
+        android:id="@+id/lensActionRow"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginHorizontal="16dp"
+        android:layout_marginBottom="10dp"
+        android:elevation="11dp"
         app:layout_constraintBottom_toTopOf="@id/bottomPanel"
         app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent" />
+        app:layout_constraintStart_toStartOf="parent">
 
-    <!-- Bottom Controls Panel (Translucent Dark OLED Glass for Immersive 16:9) -->
+        <!-- Circular AI Photonic Engine Button -->
+        <TextView
+            android:id="@+id/btnAiToggle"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:background="@drawable/bg_lens_active_circle"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:letterSpacing="0.04"
+            android:text="AI"
+            android:textColor="@color/amber_accent"
+            android:textSize="11sp"
+            android:textStyle="bold"
+            app:layout_constraintBottom_toBottomOf="parent"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintTop_toTopOf="parent" />
+
+        <!-- Floating Triple-Camera Lens & Zoom Capsule (0.6x · 1x · 2x · 3x · Macro) -->
+        <LinearLayout
+            android:id="@+id/zoomBarContainer"
+            android:layout_width="wrap_content"
+            android:layout_height="38dp"
+            android:background="@drawable/bg_lens_capsule"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:paddingHorizontal="4dp"
+            app:layout_constraintBottom_toBottomOf="parent"
+            app:layout_constraintEnd_toStartOf="@id/btnFilterToggle"
+            app:layout_constraintStart_toEndOf="@id/btnAiToggle"
+            app:layout_constraintTop_toTopOf="parent" />
+
+        <!-- Circular Studio Styles / Pro Tune / 3D LUTs Toggle Button -->
+        <LinearLayout
+            android:id="@+id/btnFilterToggle"
+            android:layout_width="wrap_content"
+            android:layout_height="38dp"
+            android:background="@drawable/bg_circle_button"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:minWidth="38dp"
+            android:orientation="horizontal"
+            android:paddingHorizontal="9dp"
+            app:layout_constraintBottom_toBottomOf="parent"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintTop_toTopOf="parent">
+
+            <ImageView
+                android:layout_width="18dp"
+                android:layout_height="18dp"
+                android:contentDescription="Pro Studio Styles and LUTs"
+                android:src="@drawable/ic_filter_styles" />
+
+            <TextView
+                android:id="@+id/txtActiveFilterBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="4dp"
+                android:text="VIVID"
+                android:textColor="@color/amber_accent"
+                android:textSize="9.5sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+        </LinearLayout>
+    </androidx.constraintlayout.widget.ConstraintLayout>
+
+    <!-- Sculpted Bottom Control Deck with Smooth OLED Vignette Gradient -->
     <LinearLayout
         android:id="@+id/bottomPanel"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:background="#CC000000"
+        android:background="@drawable/bg_bottom_gradient"
         android:elevation="10dp"
         android:orientation="vertical"
-        android:paddingTop="6dp"
-        android:paddingBottom="14dp"
+        android:paddingTop="8dp"
+        android:paddingBottom="16dp"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent">
 
-        <!-- Live 3-Tab Pro Studio Drawer (STYLES · PRO TUNE · 3D .CUBE LUTS) -->
+        <!-- Collapsible Frosted-Glass 3-Tab Pro Studio Drawer (CLOSED BY DEFAULT for clean full viewfinder!) -->
         <LinearLayout
             android:id="@+id/filterDrawer"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginHorizontal="10dp"
-            android:layout_marginBottom="6dp"
-            android:background="@drawable/bg_pill_glass"
+            android:layout_marginHorizontal="12dp"
+            android:layout_marginBottom="10dp"
+            android:background="@drawable/bg_drawer_glass"
             android:orientation="vertical"
-            android:paddingHorizontal="8dp"
-            android:paddingVertical="6dp">
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="9dp"
+            android:visibility="gone">
 
-            <!-- Compact 3-Tab Studio Switcher -->
+            <!-- 3-Tab Studio Switcher -->
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="24dp"
-                android:layout_marginBottom="5dp"
+                android:layout_height="28dp"
+                android:layout_marginBottom="7dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
@@ -376,21 +409,23 @@
                     android:layout_weight="1"
                     android:background="@drawable/bg_pill_amber"
                     android:gravity="center"
-                    android:text="STYLES (22)"
+                    android:letterSpacing="0.06"
+                    android:text="STYLES"
                     android:textColor="@color/amber_accent"
-                    android:textSize="9.5sp"
+                    android:textSize="10sp"
                     android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/tabStudioTune"
                     android:layout_width="0dp"
                     android:layout_height="match_parent"
-                    android:layout_marginHorizontal="4dp"
+                    android:layout_marginHorizontal="5dp"
                     android:layout_weight="1"
                     android:gravity="center"
+                    android:letterSpacing="0.06"
                     android:text="PRO TUNE"
                     android:textColor="@color/text_secondary"
-                    android:textSize="9.5sp"
+                    android:textSize="10sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -399,13 +434,14 @@
                     android:layout_height="match_parent"
                     android:layout_weight="1"
                     android:gravity="center"
+                    android:letterSpacing="0.06"
                     android:text="3D LUTS"
                     android:textColor="@color/text_secondary"
-                    android:textSize="9.5sp"
+                    android:textSize="10sp"
                     android:textStyle="bold" />
             </LinearLayout>
 
-            <!-- TAB 1: 22 Styles Carousel -->
+            <!-- TAB 1: 22 AI & Leica/iPhone Styles Carousel -->
             <LinearLayout
                 android:id="@+id/studioStylesContent"
                 android:layout_width="match_parent"
@@ -420,7 +456,7 @@
                     <LinearLayout
                         android:id="@+id/filterPillRow"
                         android:layout_width="wrap_content"
-                        android:layout_height="32dp"
+                        android:layout_height="34dp"
                         android:gravity="center_vertical"
                         android:orientation="horizontal" />
                 </HorizontalScrollView>
@@ -429,7 +465,7 @@
                     android:id="@+id/filterIntensityRow"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
+                    android:layout_marginTop="6dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingHorizontal="4dp">
@@ -437,31 +473,33 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="INTENSITY"
+                        android:letterSpacing="0.06"
+                        android:text="STRENGTH"
                         android:textColor="@color/text_secondary"
-                        android:textSize="9sp"
+                        android:textSize="9.5sp"
                         android:textStyle="bold" />
 
                     <SeekBar
                         android:id="@+id/filterIntensitySeekBar"
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
-                        android:layout_marginHorizontal="6dp"
+                        android:layout_marginHorizontal="8dp"
                         android:layout_weight="1"
                         android:max="100"
                         android:progress="82"
-                        android:progressTint="@color/amber_accent"
-                        android:thumbTint="@color/amber_accent" />
+                        android:progressDrawable="@drawable/seekbar_pro_track"
+                        android:splitTrack="false"
+                        android:thumb="@drawable/seekbar_pro_thumb" />
 
                     <TextView
                         android:id="@+id/txtFilterIntensityValue"
-                        android:layout_width="34dp"
+                        android:layout_width="36dp"
                         android:layout_height="wrap_content"
                         android:fontFamily="monospace"
                         android:gravity="end"
                         android:text="82%"
                         android:textColor="@color/amber_accent"
-                        android:textSize="10sp"
+                        android:textSize="10.5sp"
                         android:textStyle="bold" />
                 </LinearLayout>
             </LinearLayout>
@@ -482,7 +520,7 @@
                     <LinearLayout
                         android:id="@+id/studioTunePillRow"
                         android:layout_width="wrap_content"
-                        android:layout_height="30dp"
+                        android:layout_height="32dp"
                         android:gravity="center_vertical"
                         android:orientation="horizontal" />
                 </HorizontalScrollView>
@@ -490,7 +528,7 @@
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
+                    android:layout_marginTop="6dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingHorizontal="4dp">
@@ -501,22 +539,23 @@
                         android:layout_height="24dp"
                         android:background="@drawable/bg_pill_amber"
                         android:gravity="center"
-                        android:paddingHorizontal="8dp"
+                        android:paddingHorizontal="9dp"
                         android:text="RESET"
                         android:textColor="@color/amber_accent"
-                        android:textSize="9sp"
+                        android:textSize="9.5sp"
                         android:textStyle="bold" />
 
                     <SeekBar
                         android:id="@+id/studioTuneSeekBar"
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
-                        android:layout_marginHorizontal="6dp"
+                        android:layout_marginHorizontal="8dp"
                         android:layout_weight="1"
                         android:max="100"
                         android:progress="50"
-                        android:progressTint="@color/amber_accent"
-                        android:thumbTint="@color/amber_accent" />
+                        android:progressDrawable="@drawable/seekbar_pro_track"
+                        android:splitTrack="false"
+                        android:thumb="@drawable/seekbar_pro_thumb" />
 
                     <TextView
                         android:id="@+id/txtStudioTuneVal"
@@ -526,7 +565,7 @@
                         android:gravity="end"
                         android:text="0"
                         android:textColor="@color/amber_accent"
-                        android:textSize="10sp"
+                        android:textSize="10.5sp"
                         android:textStyle="bold" />
                 </LinearLayout>
             </LinearLayout>
@@ -547,7 +586,7 @@
                     <LinearLayout
                         android:id="@+id/studioLutPillRow"
                         android:layout_width="wrap_content"
-                        android:layout_height="32dp"
+                        android:layout_height="34dp"
                         android:gravity="center_vertical"
                         android:orientation="horizontal" />
                 </HorizontalScrollView>
@@ -556,7 +595,7 @@
                     android:id="@+id/studioLutIntensityRow"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
+                    android:layout_marginTop="6dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingHorizontal="4dp">
@@ -564,31 +603,33 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
+                        android:letterSpacing="0.06"
                         android:text="LUT MIX"
                         android:textColor="@color/text_secondary"
-                        android:textSize="9sp"
+                        android:textSize="9.5sp"
                         android:textStyle="bold" />
 
                     <SeekBar
                         android:id="@+id/studioLutSeekBar"
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
-                        android:layout_marginHorizontal="6dp"
+                        android:layout_marginHorizontal="8dp"
                         android:layout_weight="1"
                         android:max="100"
                         android:progress="80"
-                        android:progressTint="@color/amber_accent"
-                        android:thumbTint="@color/amber_accent" />
+                        android:progressDrawable="@drawable/seekbar_pro_track"
+                        android:splitTrack="false"
+                        android:thumb="@drawable/seekbar_pro_thumb" />
 
                     <TextView
                         android:id="@+id/txtStudioLutVal"
-                        android:layout_width="34dp"
+                        android:layout_width="36dp"
                         android:layout_height="wrap_content"
                         android:fontFamily="monospace"
                         android:gravity="end"
                         android:text="80%"
                         android:textColor="@color/amber_accent"
-                        android:textSize="10sp"
+                        android:textSize="10.5sp"
                         android:textStyle="bold" />
                 </LinearLayout>
             </LinearLayout>
@@ -599,37 +640,39 @@
             android:id="@+id/portraitPanel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginHorizontal="12dp"
-            android:layout_marginBottom="6dp"
-            android:background="@drawable/bg_pill_glass"
+            android:layout_marginHorizontal="14dp"
+            android:layout_marginBottom="8dp"
+            android:background="@drawable/bg_drawer_glass"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingHorizontal="12dp"
-            android:paddingVertical="6dp"
+            android:paddingHorizontal="14dp"
+            android:paddingVertical="8dp"
             android:visibility="gone">
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="BOKEH"
+                android:letterSpacing="0.07"
+                android:text="APERTURE"
                 android:textColor="@color/text_secondary"
-                android:textSize="10sp"
+                android:textSize="9.5sp"
                 android:textStyle="bold" />
 
             <SeekBar
                 android:id="@+id/portraitApertureSeekBar"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginHorizontal="8dp"
+                android:layout_marginHorizontal="10dp"
                 android:layout_weight="1"
                 android:max="66"
                 android:progress="6"
-                android:progressTint="@color/amber_accent"
-                android:thumbTint="@color/amber_accent" />
+                android:progressDrawable="@drawable/seekbar_pro_track"
+                android:splitTrack="false"
+                android:thumb="@drawable/seekbar_pro_thumb" />
 
             <TextView
                 android:id="@+id/txtPortraitApertureVal"
-                android:layout_width="42dp"
+                android:layout_width="44dp"
                 android:layout_height="wrap_content"
                 android:fontFamily="monospace"
                 android:gravity="end"
@@ -644,18 +687,18 @@
             android:id="@+id/timeLapsePanel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginHorizontal="12dp"
-            android:layout_marginBottom="6dp"
-            android:background="@drawable/bg_pill_glass"
-            android:paddingHorizontal="8dp"
-            android:paddingVertical="5dp"
+            android:layout_marginHorizontal="14dp"
+            android:layout_marginBottom="8dp"
+            android:background="@drawable/bg_drawer_glass"
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="6dp"
             android:scrollbars="none"
             android:visibility="gone">
 
             <LinearLayout
                 android:id="@+id/timeLapseChipRow"
                 android:layout_width="wrap_content"
-                android:layout_height="28dp"
+                android:layout_height="30dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal" />
         </HorizontalScrollView>
@@ -665,18 +708,18 @@
             android:id="@+id/longExpPanel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginHorizontal="12dp"
-            android:layout_marginBottom="6dp"
-            android:background="@drawable/bg_pill_glass"
-            android:paddingHorizontal="8dp"
-            android:paddingVertical="5dp"
+            android:layout_marginHorizontal="14dp"
+            android:layout_marginBottom="8dp"
+            android:background="@drawable/bg_drawer_glass"
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="6dp"
             android:scrollbars="none"
             android:visibility="gone">
 
             <LinearLayout
                 android:id="@+id/longExpChipRow"
                 android:layout_width="wrap_content"
-                android:layout_height="28dp"
+                android:layout_height="30dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal" />
         </HorizontalScrollView>
@@ -688,7 +731,7 @@
             android:layout_height="wrap_content"
             android:layout_marginHorizontal="12dp"
             android:layout_marginBottom="8dp"
-            android:background="@drawable/bg_pill_glass"
+            android:background="@drawable/bg_drawer_glass"
             android:orientation="vertical"
             android:padding="10dp"
             android:visibility="gone">
@@ -703,7 +746,7 @@
                 <TextView
                     android:id="@+id/proChipIso"
                     android:layout_width="0dp"
-                    android:layout_height="30dp"
+                    android:layout_height="32dp"
                     android:layout_weight="1"
                     android:gravity="center"
                     android:text="ISO\nAUTO"
@@ -714,7 +757,7 @@
                 <TextView
                     android:id="@+id/proChipShutter"
                     android:layout_width="0dp"
-                    android:layout_height="30dp"
+                    android:layout_height="32dp"
                     android:layout_weight="1"
                     android:gravity="center"
                     android:text="S\nAUTO"
@@ -725,7 +768,7 @@
                 <TextView
                     android:id="@+id/proChipFocus"
                     android:layout_width="0dp"
-                    android:layout_height="30dp"
+                    android:layout_height="32dp"
                     android:layout_weight="1"
                     android:gravity="center"
                     android:text="MF\nAUTO"
@@ -736,7 +779,7 @@
                 <TextView
                     android:id="@+id/proChipEv"
                     android:layout_width="0dp"
-                    android:layout_height="30dp"
+                    android:layout_height="32dp"
                     android:layout_weight="1"
                     android:gravity="center"
                     android:text="EV\n0.0"
@@ -747,7 +790,7 @@
                 <TextView
                     android:id="@+id/proChipWb"
                     android:layout_width="0dp"
-                    android:layout_height="30dp"
+                    android:layout_height="32dp"
                     android:layout_weight="1"
                     android:gravity="center"
                     android:text="WB\nAWB"
@@ -758,7 +801,7 @@
                 <TextView
                     android:id="@+id/proChipAeb"
                     android:layout_width="0dp"
-                    android:layout_height="30dp"
+                    android:layout_height="32dp"
                     android:layout_weight="1"
                     android:gravity="center"
                     android:text="AEB\nOFF"
@@ -791,11 +834,12 @@
                     android:id="@+id/proSeekBar"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:layout_marginHorizontal="6dp"
+                    android:layout_marginHorizontal="8dp"
                     android:layout_weight="1"
                     android:max="100"
-                    android:progressTint="@color/amber_accent"
-                    android:thumbTint="@color/amber_accent" />
+                    android:progressDrawable="@drawable/seekbar_pro_track"
+                    android:splitTrack="false"
+                    android:thumb="@drawable/seekbar_pro_thumb" />
 
                 <TextView
                     android:id="@+id/txtProActiveValue"
@@ -824,7 +868,6 @@
                     android:gravity="center"
                     android:orientation="horizontal" />
 
-                <!-- Manual Kelvin WB Slider (2500K – 8500K) -->
                 <LinearLayout
                     android:id="@+id/proKelvinRow"
                     android:layout_width="match_parent"
@@ -836,6 +879,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
+                        android:letterSpacing="0.06"
                         android:text="KELVIN"
                         android:textColor="@color/text_secondary"
                         android:textSize="9.5sp"
@@ -845,12 +889,13 @@
                         android:id="@+id/proKelvinSeekBar"
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
-                        android:layout_marginHorizontal="6dp"
+                        android:layout_marginHorizontal="8dp"
                         android:layout_weight="1"
                         android:max="60"
                         android:progress="30"
-                        android:progressTint="@color/amber_accent"
-                        android:thumbTint="@color/amber_accent" />
+                        android:progressDrawable="@drawable/seekbar_pro_track"
+                        android:splitTrack="false"
+                        android:thumb="@drawable/seekbar_pro_thumb" />
 
                     <TextView
                         android:id="@+id/txtProKelvinVal"
@@ -866,12 +911,14 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- Scrollable 8-Mode Pro Studio Selector Strip -->
+        <!-- Sculpted Auto-Centering Leica / iPhone Mode Selector Carousel -->
         <HorizontalScrollView
             android:id="@+id/modeStripScroll"
             android:layout_width="match_parent"
             android:layout_height="34dp"
-            android:layout_marginBottom="8dp"
+            android:layout_marginBottom="10dp"
+            android:clipToPadding="false"
+            android:paddingHorizontal="18dp"
             android:scrollbars="none">
 
             <LinearLayout
@@ -879,111 +926,127 @@
                 android:layout_width="wrap_content"
                 android:layout_height="match_parent"
                 android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingHorizontal="14dp">
+                android:orientation="horizontal">
 
                 <TextView
                     android:id="@+id/modeNight"
                     android:layout_width="wrap_content"
-                    android:layout_height="match_parent"
+                    android:layout_height="28dp"
+                    android:layout_marginHorizontal="2dp"
                     android:gravity="center"
+                    android:letterSpacing="0.08"
                     android:paddingHorizontal="12dp"
                     android:text="NIGHT"
                     android:textColor="@color/text_secondary"
-                    android:textSize="12sp"
+                    android:textSize="11.5sp"
                     android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/modeHdr"
                     android:layout_width="wrap_content"
-                    android:layout_height="match_parent"
+                    android:layout_height="28dp"
+                    android:layout_marginHorizontal="2dp"
                     android:gravity="center"
+                    android:letterSpacing="0.08"
                     android:paddingHorizontal="12dp"
                     android:text="HDR+"
                     android:textColor="@color/text_secondary"
-                    android:textSize="12sp"
+                    android:textSize="11.5sp"
                     android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/modePortrait"
                     android:layout_width="wrap_content"
-                    android:layout_height="match_parent"
+                    android:layout_height="28dp"
+                    android:layout_marginHorizontal="2dp"
                     android:gravity="center"
+                    android:letterSpacing="0.08"
                     android:paddingHorizontal="12dp"
                     android:text="PORTRAIT"
                     android:textColor="@color/text_secondary"
-                    android:textSize="12sp"
+                    android:textSize="11.5sp"
                     android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/modePhoto"
                     android:layout_width="wrap_content"
-                    android:layout_height="match_parent"
+                    android:layout_height="28dp"
+                    android:layout_marginHorizontal="2dp"
+                    android:background="@drawable/bg_mode_active_pill"
                     android:gravity="center"
-                    android:paddingHorizontal="12dp"
+                    android:letterSpacing="0.08"
+                    android:paddingHorizontal="14dp"
                     android:text="PHOTO"
                     android:textColor="@color/amber_accent"
-                    android:textSize="13sp"
+                    android:textSize="12sp"
                     android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/modeVideo"
                     android:layout_width="wrap_content"
-                    android:layout_height="match_parent"
+                    android:layout_height="28dp"
+                    android:layout_marginHorizontal="2dp"
                     android:gravity="center"
+                    android:letterSpacing="0.08"
                     android:paddingHorizontal="12dp"
                     android:text="VIDEO"
                     android:textColor="@color/text_secondary"
-                    android:textSize="12sp"
+                    android:textSize="11.5sp"
                     android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/modeTimeLapse"
                     android:layout_width="wrap_content"
-                    android:layout_height="match_parent"
+                    android:layout_height="28dp"
+                    android:layout_marginHorizontal="2dp"
                     android:gravity="center"
+                    android:letterSpacing="0.08"
                     android:paddingHorizontal="12dp"
                     android:text="TIME-LAPSE"
                     android:textColor="@color/text_secondary"
-                    android:textSize="12sp"
+                    android:textSize="11.5sp"
                     android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/modeLongExp"
                     android:layout_width="wrap_content"
-                    android:layout_height="match_parent"
+                    android:layout_height="28dp"
+                    android:layout_marginHorizontal="2dp"
                     android:gravity="center"
+                    android:letterSpacing="0.08"
                     android:paddingHorizontal="12dp"
                     android:text="LONG EXP"
                     android:textColor="@color/text_secondary"
-                    android:textSize="12sp"
+                    android:textSize="11.5sp"
                     android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/modePro"
                     android:layout_width="wrap_content"
-                    android:layout_height="match_parent"
+                    android:layout_height="28dp"
+                    android:layout_marginHorizontal="2dp"
                     android:gravity="center"
+                    android:letterSpacing="0.08"
                     android:paddingHorizontal="12dp"
                     android:text="PRO"
                     android:textColor="@color/text_secondary"
-                    android:textSize="12sp"
+                    android:textSize="11.5sp"
                     android:textStyle="bold" />
             </LinearLayout>
         </HorizontalScrollView>
 
-        <!-- Shutter Action Deck -->
+        <!-- Sculpted Flagship Shutter Dock -->
         <androidx.constraintlayout.widget.ConstraintLayout
             android:id="@+id/shutterDeck"
             android:layout_width="match_parent"
-            android:layout_height="82dp"
-            android:paddingHorizontal="32dp">
+            android:layout_height="84dp"
+            android:paddingHorizontal="36dp">
 
             <FrameLayout
                 android:id="@+id/galleryContainer"
-                android:layout_width="50dp"
-                android:layout_height="50dp"
-                android:background="@drawable/bg_circle_button"
+                android:layout_width="52dp"
+                android:layout_height="52dp"
+                android:background="@drawable/bg_gallery_frame"
                 android:clipToOutline="true"
                 android:padding="2dp"
                 app:layout_constraintBottom_toBottomOf="parent"
@@ -994,17 +1057,17 @@
                     android:id="@+id/imgGalleryThumb"
                     android:layout_width="match_parent"
                     android:layout_height="match_parent"
-                    android:contentDescription="Gallery"
+                    android:contentDescription="Gallery and Photo Editor"
                     android:scaleType="centerCrop" />
             </FrameLayout>
 
             <ImageButton
                 android:id="@+id/btnPauseResume"
-                android:layout_width="50dp"
-                android:layout_height="50dp"
+                android:layout_width="52dp"
+                android:layout_height="52dp"
                 android:background="@drawable/bg_circle_button"
                 android:contentDescription="Pause or Resume Recording"
-                android:padding="13dp"
+                android:padding="14dp"
                 android:src="@drawable/ic_pause"
                 android:visibility="gone"
                 app:layout_constraintBottom_toBottomOf="parent"
@@ -1013,8 +1076,8 @@
 
             <FrameLayout
                 android:id="@+id/btnShutter"
-                android:layout_width="76dp"
-                android:layout_height="76dp"
+                android:layout_width="78dp"
+                android:layout_height="78dp"
                 android:background="@drawable/bg_shutter_ring"
                 android:clickable="true"
                 android:focusable="true"
@@ -1025,8 +1088,8 @@
 
                 <View
                     android:id="@+id/shutterInner"
-                    android:layout_width="58dp"
-                    android:layout_height="58dp"
+                    android:layout_width="60dp"
+                    android:layout_height="60dp"
                     android:layout_gravity="center"
                     android:background="@drawable/bg_shutter_inner_photo" />
             </FrameLayout>
@@ -1036,7 +1099,7 @@
                 android:layout_width="50dp"
                 android:layout_height="50dp"
                 android:background="@drawable/bg_circle_button"
-                android:contentDescription="Switch Camera"
+                android:contentDescription="Switch Front or Rear Camera"
                 android:padding="13dp"
                 android:src="@drawable/ic_flip_camera"
                 app:layout_constraintBottom_toBottomOf="parent"
